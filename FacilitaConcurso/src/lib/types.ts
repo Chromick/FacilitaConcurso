@@ -24,6 +24,9 @@ export type Question = {
   explanation?: string;
 };
 
+/** Formato da prova objetiva previsto no edital. */
+export type ExamFormat = "multipla-escolha" | "certo-errado";
+
 export type Concurso = {
   id: string;
   name: string;
@@ -34,6 +37,15 @@ export type Concurso = {
   status: "previsto" | "edital-publicado" | "inscricoes-abertas";
   subjects: Subject[];
   questions: Question[];
+  /**
+   * Configuração da prova para o simulado fiel. Opcionais para não quebrar
+   * dados salvos antes da fatia 3 — quem lê usa os padrões de
+   * `getExamConfig` (4h, múltipla escolha, sem penalidade).
+   */
+  examDurationMinutes?: number;
+  examFormat?: ExamFormat;
+  /** Pontos descontados por erro (0 = sem penalidade; 1 = estilo Cebraspe). */
+  penaltyPerError?: 0 | 1;
 };
 
 export type StudyAnswer = {
@@ -61,6 +73,15 @@ export type SimuladoRecord = {
   timeLimitSeconds: number;
   timedOut: boolean;
   distribution: { subjectId: string; subjectName: string; questionCount: number }[];
+  /** "rapido" = bloco curto antigo; "fiel" = simulado fiel à prova (fatia 3). Ausente = rápido (registros antigos). */
+  mode?: "rapido" | "fiel";
+  /** Campos do simulado fiel; ausentes nos registros do simulado rápido. */
+  wrongAnswers?: number;
+  blankAnswers?: number;
+  /** Nota líquida: acertos − penalidade × erros (pode ser negativa). */
+  netScore?: number;
+  penaltyPerError?: 0 | 1;
+  examFormat?: ExamFormat;
 };
 
 export type LearningSignal = {

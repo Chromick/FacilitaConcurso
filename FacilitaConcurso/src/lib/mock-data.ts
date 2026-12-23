@@ -8,6 +8,9 @@ export const seedConcurso: Concurso = {
   banca: "Vunesp (referência)",
   ano: 2026,
   status: "previsto",
+  examDurationMinutes: 240,
+  examFormat: "multipla-escolha",
+  penaltyPerError: 0,
   subjects: [
     {
       id: "portugues",

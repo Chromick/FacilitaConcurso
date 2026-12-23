@@ -6,10 +6,17 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test:parser": "tsc src/lib/edital-parser.ts --outDir .tmp-parser-test --module esnext --target es2020 --skipLibCheck && node scripts/test-edital-parser.mjs",
+    "test:prova": "tsc src/lib/prova-parser.ts --outDir .tmp-prova-test --module commonjs --target es2020 --skipLibCheck && node scripts/test-prova-parser.mjs",
+    "test:simulado": "tsc src/lib/simulado-fiel.ts src/lib/edital-parser.ts --outDir .tmp-simulado-test --module commonjs --target es2020 --skipLibCheck && node scripts/test-simulado-fiel.mjs",
+    "test:catalogo": "tsc src/lib/catalogo.ts --outDir .tmp-catalogo-test --module commonjs --target es2020 --skipLibCheck && node scripts/test-catalogo.mjs",
+    "test:srs": "tsc src/lib/srs.ts src/lib/sessao.ts --outDir .tmp-srs-test --module commonjs --target es2020 --skipLibCheck && node scripts/test-srs.mjs",
+    "test:perfil": "tsc src/lib/perfil.ts src/lib/sessao.ts --outDir .tmp-perfil-test --module commonjs --target es2020 --skipLibCheck && node scripts/test-perfil.mjs"
   },
   "dependencies": {
     "next": "16.5.2",
+    "pdfjs-dist": "^6.5.438",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

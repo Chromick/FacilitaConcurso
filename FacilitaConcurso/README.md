@@ -8,14 +8,20 @@ Foco inicial do exemplo: **área policial** (concurso PM-SP modelo).
 ## O que já tem no MVP
 
 - **Painel**: progresso do edital, desempenho por matéria, histórico recente.
+- **Descobrir concursos**: aba "Descobrir concursos" com catálogo curado de concursos abertos e encerrados com prova a caminho (curadoria manual datada, com link para a fonte e aviso para conferir o edital oficial na banca; selo de "pode estar desatualizado" após 7 dias). Busca e filtros por área, UF, situação e salário, ordenação por prazo/prova/salário/vagas, favoritos, detalhe expansível e botão **Estudar para este**, que cria o esqueleto do concurso e leva para o "Jogar edital". Dá para adicionar concursos ao catálogo local (salvo no aparelho, removível) e exportar/importar em JSON — é a manutenção sem backend até a coleta automática.
 - **Questão do dia**: uma questão fixa por dia (sorteada de forma determinística pelo banco atual), com correção imediata.
 - **Streak**: sequência de dias estudando (dias com ao menos uma resposta registrada) e recorde pessoal.
 - **Meta diária**: acompanhamento de 10 questões por dia.
-- **Simulado com tempo de prova**: cronômetro configurável (5/10/15/30 min) com registro de tempo por questão e tempo esgotado.
+- **Simulado fiel à prova**: mesma distribuição de questões por matéria do edital, mesmo tempo total (duração/formato/penalidade vêm do edital e são ajustáveis), cronômetro regressivo com alerta nos últimos 15 min, grade de navegação, marcar para revisar, sem correção durante, entrega automática ao zerar, nota líquida (com penalidade estilo Cebraspe quando configurada), desempenho por matéria e revisão questão a questão. Se o banco não cobre o edital, a tela de preparação diz quanto falta por matéria e o resultado mostra o desvio — nunca finge fidelidade. Prova em andamento sobrevive a atualizar a página (rascunho local).
+- **Simulado rápido** (modo secundário na aba Simulado): bloco curto com cronômetro configurável (5/10/15/30 min) e registro de tempo por questão.
 - **Insights da IA (local/explicável)**: sinais de erro repetido, tempo acima do esperado, tempo esgotado, respostas muito rápidas e evolução entre simulados, com sugestão do próximo tópico. previsão para plugar modelo open source (Ollama/Llama) quando o backend entrar.
 - **Edital verticalizado**: matérias e tópicos com marcação de “estudado”.
 - **Praticar questões**: filtro por matéria/tópico, correção imediata e explicação.
-- **Simulado rápido**: bloco curto de questões (5/10/15/20) com distribuição proporcional às matérias e à quantidade de questões informada no edital.
+- **Jogar edital (PDF)**: aba "Jogar edital" — sobe o PDF do edital, o texto é extraído 100% no navegador (pdfjs-dist, sem backend e sem enviar o arquivo para fora), um parser heurístico identifica órgão/cargo/banca/ano, matérias, nº de questões, tópicos do conteúdo programático e a duração/formato/penalidade da prova quando o texto os declara (senão, padrão editável de 4h/múltipla escolha, com sugestão certo/errado + penalidade para Cebraspe), e tudo passa por uma **tela de revisão editável** antes de aplicar. PDF escaneado (sem texto) cai para colar o texto manualmente; há botão "Testar com edital de exemplo". Aplicar substitui o edital atual, mantendo questões existentes só nas matérias de mesmo nome e sem apagar respostas/simulados.
+- **Prova antiga**: aba "Prova antiga" — sobe o PDF de uma prova anterior (e o gabarito em PDF ou colado), o texto é extraído 100% no navegador, um parser separa as questões (múltipla escolha A–E ou certo/errado estilo Cebraspe), lê o gabarito ("1-B", tabela, "1. Certo", anulada) e sugere a matéria/tópico de cada questão por palavras-chave. Tudo passa por **revisão editável**: questão sem gabarito, anulada, sem matéria ou duplicada não entra no banco. Há fallback colando os textos e botão "Testar com prova de exemplo" (8 questões + gabarito).
+- **Revisar (estudo que fixa)**: aba "Revisar flashcards" com revisão espaçada estilo SM-2 simplificado e previsível (errei = volta hoje, difícil ×1.2, lembrei 1d→3d→×ease, fácil ×1.3). **Errar questão** na Praticar, na questão do dia ou no simulado fiel cria/atualiza o flashcard daquela questão (sem duplicar; selo "entrou na revisão"). Tem caderno de erros (refazer/virar flashcard), card manual, busca/edição/exclusão, estatísticas (devidos hoje, total, retenção) e exportar/importar flashcards+resumos em JSON.
+- **Resumo por tópico**: na aba Edital, cada tópico tem resumo editável do próprio aluno (com modelo-guia ideia central/pegadinhas/exemplos), salvo no aparelho por matéria+tópico normalizados — sobrevive a reimportar o edital — e botão para transformar o resumo em flashcard.
+- **Sessão do dia**: card no Painel (~15 min) montado do desempenho real: revisões devidas + questões da matéria mais fraca (mínimo de respostas; sem dado, vale o peso na prova) + um tópico não estudado, cada item com o porquê em uma linha e marcação de concluído (automática pelo que já fez hoje, ou manual).
 - **Cadastro manual**: adicionar matérias, tópicos e questões.
 - **Persistência local**: dados salvos no `localStorage` do navegador (sem backend neste MVP).
 - **Responsivo**: funciona bem no desktop e no celular.
@@ -25,8 +31,9 @@ Foco inicial do exemplo: **área policial** (concurso PM-SP modelo).
 - Next.js (App Router) + TypeScript
 - Tailwind CSS
 - Dados locais (mock + cadastro manual)
+- pdfjs-dist (extração de texto de PDF no navegador)
 
-> Próximo passo natural: adicionar persistência com banco (SQLite/Prisma ou Supabase), autenticação e importação de edital/provas em PDF.
+> Próximo passo natural: coleta de fontes permitidas para o catálogo e, depois, persistência com banco (Supabase) e autenticação. Fase 1 (edital em PDF, prova antiga, simulado fiel; resta Supabase/auth), Fase 2 fatia 1 (descobrir concursos) e Fase 3 fatia 1 (estudo que fixa: SRS + erros + resumos + sessão do dia) já entraram — ver `ESTADO.md`. IA explicando/gerando conteúdo é fatia futura, com custo a aprovar.
 
 ## Como rodar
 
@@ -37,17 +44,55 @@ npm run dev
 
 Abra [http://localhost:3000](http://localhost:3000).
 
+### Testar o "Descobrir concursos"
+
+1. Abra a aba **Descobrir concursos** e filtre por área/UF/salário (o padrão mostra só inscrições abertas).
+2. Favorite um concurso (estrela) e abra **Detalhes** para ver prazo, prova e fonte.
+3. Clique **Estudar para este**, confirme e jogue o PDF do edital na aba que abre.
+
+### Testar o "Jogar edital"
+
+1. Abra a aba **Jogar edital**.
+2. Clique em **Testar com edital de exemplo** (ou escolha um PDF de edital real).
+3. Revise/edite matérias e tópicos e clique em **Aplicar esse edital** — você cai na aba Edital com o novo conteúdo.
+
+### Testar o "Simulado fiel"
+
+1. Abra a aba **Simulado** (modo **Fiel à prova** já vem selecionado) e confira a tabela matéria × na prova × no banco × faltam.
+2. Ajuste duração/formato/penalidade se precisar e clique em **Começar simulado fiel** (para um teste curto, ponha a duração em poucos minutos).
+3. Responda navegando pela grade, marque questões para revisar e clique em **Finalizar prova** — o resultado traz nota líquida, desempenho por matéria e revisão com gabarito.
+
+### Testar a "Prova antiga"
+
+1. Abra a aba **Prova antiga**.
+2. Clique em **Testar com prova de exemplo** (ou escolha o PDF da prova e o do gabarito).
+3. Revise questões, gabarito e matéria sugerida e clique em **Adicionar … ao banco** — você cai na aba Praticar com as questões novas.
+
 ## Scripts
 
 - `npm run dev` — ambiente de desenvolvimento
 - `npm run build` — build de produção
 - `npm run start` — roda o build
 - `npm run lint` — lint
+- `npm run test:parser` — teste do parser de edital (fixtures estilo FGV e Cebraspe)
+- `npm run test:prova` — teste do parser de prova/gabarito/classificação (fixtures estilo FGV e Cebraspe)
+- `npm run test:simulado` — teste do simulado fiel (distribuição, desvio, preferência, penalidade, duração do edital)
+- `npm run test:catalogo` — teste do catálogo Descobrir (status por data, filtros, ordenações, seed, importação JSON)
 
 ## Estrutura principal
 
 - `src/app/` — layout e página principal
 - `src/components/App.tsx` — interface do MVP
+- `src/components/EditalImport.tsx` — aba "Jogar edital" (upload, revisão)
+- `src/components/ProvaImport.tsx` — aba "Prova antiga" (upload prova+gabarito, revisão)
+- `src/components/SimuladoFiel.tsx` — simulado fiel (preparação, prova, resultado)
+- `src/components/Descobrir.tsx` — aba "Descobrir concursos" (filtros, cards, favoritos, catálogo local)
+- `src/lib/catalogo.ts` — seed curado + status/filtros/ordenação puros do catálogo
+- `src/lib/simulado-fiel.ts` — plano/montagem/correção puros do simulado fiel
+- `src/lib/pdf-text.ts` — extração de texto de PDF no navegador (compartilhada)
+- `src/lib/edital-parser.ts` — parser heurístico puro/testável do texto do edital
+- `src/lib/prova-parser.ts` — parser de prova/gabarito + classificação por palavras-chave
+- `src/lib/edital-exemplo.ts` / `src/lib/prova-exemplo.ts` — exemplos fictícios para testar sem PDF
 - `src/lib/types.ts` — tipos de dados
 - `src/lib/mock-data.ts` — dados de exemplo (área policial)
 - `src/lib/storage.ts` — persistência local (localStorage)
@@ -61,3 +106,15 @@ Abra [http://localhost:3000](http://localhost:3000).
 - Menta `#E6F4F1` (fundo)
 - Coral `#FF6B57` (alerta gentil)
 - Tom: encorajador, direto e brasileiro. Promessa de caminho claro e constância.
+
+### Testar o "Estudo que fixa" (Fase 3)
+
+1. Erre uma questão na aba **Praticar** (ou na questão do dia) e veja o selo **"entrou na revisão"**.
+2. Abra a aba **Revisar flashcards** → **Começar revisão** → tente lembrar, **Mostrar resposta** e escolha Errei/Difícil/Lembrei/Fácil (o próximo intervalo aparece no botão).
+3. No **Painel**, confira a **Sua sessão de hoje**; na aba **Edital**, abra um tópico, escreva seu resumo e transforme em flashcard.
+
+### Testar o perfil de aprendizagem (Fase 4)
+
+1. Responda questões na aba **Praticar** e revise flashcards na aba **Revisar** (o perfil precisa de uso real: primeira leitura confiável com ~30 respostas e 10 revisões).
+2. Abra a aba **Como você aprende**: cada métrica mostra amostra (n) e confiança; sem dado, ela admite em vez de inventar.
+3. Siga uma recomendação clicável e confira a **Sua sessão de hoje** no Painel — a matéria foco agora vem dos pesos do perfil (fraqueza × peso na prova × esquecimento), com o porquê citando o dado.

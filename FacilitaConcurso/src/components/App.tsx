@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { seedConcurso } from "@/lib/mock-data";
 import {
   addAnswer,
@@ -11,6 +11,7 @@ import {
   loadConcurso,
   loadSimulados,
   resetConcurso,
+  saveAnswers,
   saveConcurso,
   uid,
 } from "@/lib/storage";
@@ -33,15 +34,48 @@ import {
   getTotalTopics,
 } from "@/lib/stats";
 import type { Concurso, Question, SimuladoRecord, StudyAnswer } from "@/lib/types";
+import EditalImport from "@/components/EditalImport";
+import ProvaImport from "@/components/ProvaImport";
+import SimuladoFiel, { type SimuladoFielCompletion } from "@/components/SimuladoFiel";
+import Descobrir from "@/components/Descobrir";
+import Revisar, { TopicSummaryEditor } from "@/components/Revisar";
+import PerfilAprendizagem from "@/components/PerfilAprendizagem";
+import { buildPerfil, recomendacoes, type Recomendacao } from "@/lib/perfil";
+import {
+  cardFromQuestion,
+  dueCards,
+  newCard,
+  registerQuestionError,
+  reviewCard,
+  type Flashcard,
+  type ReviewGrade,
+} from "@/lib/srs";
+import { buildDailySession, type SessionItem } from "@/lib/sessao";
+import {
+  clearEstudo,
+  emptyEstudo,
+  importEstudoJSON,
+  loadEstudo,
+  saveEstudo,
+  summaryKey,
+  type EstudoState,
+} from "@/lib/estudo-storage";
+import { diasRestantes, type CatalogoConcurso } from "@/lib/catalogo";
+import type { ExamConfig } from "@/lib/simulado-fiel";
+import { normalizeName, type ParsedEdital } from "@/lib/edital-parser";
 
-type Tab = "dashboard" | "edital" | "questoes" | "simulado" | "insights" | "cadastro";
+type Tab = "dashboard" | "descobrir" | "importar" | "prova" | "edital" | "questoes" | "revisar" | "simulado" | "insights" | "cadastro";
 
 const tabs: { id: Tab; label: string; short: string }[] = [
   { id: "dashboard", label: "Painel", short: "Painel" },
+  { id: "descobrir", label: "Descobrir concursos", short: "Descobrir" },
+  { id: "importar", label: "Jogar edital", short: "Edital PDF" },
+  { id: "prova", label: "Prova antiga", short: "Prova" },
   { id: "edital", label: "Edital e tópicos", short: "Edital" },
   { id: "questoes", label: "Praticar questões", short: "Praticar" },
+  { id: "revisar", label: "Revisar flashcards", short: "Revisar" },
   { id: "simulado", label: "Simulado", short: "Simulado" },
-  { id: "insights", label: "Insights da IA", short: "IA" },
+  { id: "insights", label: "Como você aprende", short: "Perfil" },
   { id: "cadastro", label: "Cadastro manual", short: "Cadastro" },
 ];
 
@@ -104,6 +138,7 @@ function StatCard({ label, value, detail, color }: { label: string; value: strin
 export default function App() {
   const [concurso, setConcurso] = useState<Concurso>(seedConcurso);
   const [answers, setAnswers] = useState<StudyAnswer[]>([]);
+  const [estudo, setEstudo] = useState<EstudoState>(emptyEstudo);
   const [simulados, setSimulados] = useState<SimuladoRecord[]>([]);
   const [tab, setTab] = useState<Tab>("dashboard");
   const [hydrated, setHydrated] = useState(false);
@@ -117,6 +152,7 @@ export default function App() {
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [revealed, setRevealed] = useState(false);
 
+  const [simMode, setSimMode] = useState<"fiel" | "rapido">("fiel");
   const [simSize, setSimSize] = useState(10);
   const [simQuestions, setSimQuestions] = useState<Question[]>([]);
   const [simDistribution, setSimDistribution] = useState<ReturnType<typeof getSimuladoDistribution>>([]);
@@ -149,9 +185,13 @@ export default function App() {
     const c = loadConcurso();
     const a = loadAnswers();
     const s = loadSimulados();
+    const e = loadEstudo();
+    // Hidratação a partir do localStorage (sistema externo) após montar.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setConcurso(c);
     setAnswers(a);
     setSimulados(s);
+    setEstudo(e);
     setTopicSubjectId(c.subjects[0]?.id ?? "");
     setQSubjectId(c.subjects[0]?.id ?? "");
     setQTopicId(c.subjects[0]?.topics[0]?.id ?? "");
@@ -164,6 +204,11 @@ export default function App() {
     if (!hydrated) return;
     saveConcurso(concurso);
   }, [concurso, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    saveEstudo(estudo);
+  }, [estudo, hydrated]);
 
   useEffect(() => {
     if (!notice) return;
@@ -188,13 +233,234 @@ export default function App() {
     });
   }, [concurso.questions, filterSubject, filterTopic]);
 
+  const pendingPracticeIndex = useRef<number | null>(null);
   useEffect(() => {
-    setPracticeIndex(0);
+    setPracticeIndex(pendingPracticeIndex.current ?? 0);
+    pendingPracticeIndex.current = null;
     setSelectedOption(null);
     setRevealed(false);
   }, [filterSubject, filterTopic]);
 
   const currentQuestion = practiceQuestions[practiceIndex] ?? null;
+
+  // Tempo por questão (Fase 4): marca quando a questão entra na tela.
+  const practiceShownAt = useRef<number>(0);
+  useEffect(() => {
+    practiceShownAt.current = Date.now();
+  }, [currentQuestion?.id, tab]);
+  const dailyShownAt = useRef<number>(0);
+
+  function applyImportedEdital(parsed: ParsedEdital) {
+    const subjects = parsed.subjects.map((s) => ({
+      id: uid("subject"),
+      name: s.name,
+      examQuestionCount: s.examQuestionCount,
+      topics: (s.topics.length ? s.topics : ["Tópicos a detalhar"]).map((name) => ({
+        id: uid("topic"),
+        name,
+        studied: false,
+      })),
+    }));
+
+    // Mantém questões existentes só nas matérias de mesmo nome (normalizado),
+    // remapeando o tópico por nome ou para o primeiro tópico da matéria.
+    const keptQuestions: Question[] = [];
+    for (const question of concurso.questions) {
+      const oldSubject = concurso.subjects.find((s) => s.id === question.subjectId);
+      if (!oldSubject) continue;
+      const newSubject = subjects.find((s) => normalizeName(s.name) === normalizeName(oldSubject.name));
+      if (!newSubject) continue;
+      const oldTopic = oldSubject.topics.find((t) => t.id === question.topicId);
+      const newTopic =
+        newSubject.topics.find((t) => oldTopic && normalizeName(t.name) === normalizeName(oldTopic.name)) ??
+        newSubject.topics[0];
+      keptQuestions.push({ ...question, subjectId: newSubject.id, topicId: newTopic.id });
+    }
+
+    const next: Concurso = {
+      id: uid("concurso"),
+      name: parsed.name ?? "Concurso importado",
+      orgao: parsed.orgao ?? "",
+      cargo: parsed.cargo ?? "",
+      banca: parsed.banca ?? "A definir",
+      ano: parsed.ano ?? new Date().getFullYear(),
+      status: "edital-publicado",
+      subjects,
+      questions: keptQuestions,
+      examDurationMinutes: parsed.examDurationMinutes ?? 240,
+      examFormat: parsed.examFormat ?? "multipla-escolha",
+      penaltyPerError: parsed.penaltyPerError ?? 0,
+    };
+    setConcurso(next);
+    saveConcurso(next);
+    setFilterSubject("all");
+    setFilterTopic("all");
+    setTopicSubjectId(subjects[0]?.id ?? "");
+    setQSubjectId(subjects[0]?.id ?? "");
+    setQTopicId(subjects[0]?.topics[0]?.id ?? "");
+    setSimQuestions([]);
+    setSimFinished(false);
+    setTab("edital");
+    setNotice(
+      `Edital aplicado: ${subjects.length} matéria(s) e ${subjects.reduce((n, s) => n + s.topics.length, 0)} tópico(s). ${keptQuestions.length} questão(ões) existente(s) foram mantidas. Bora estudar!`,
+    );
+  }
+
+  function estudarParaCatalogo(item: CatalogoConcurso) {
+    // Esqueleto a partir do catálogo (Fase 2): sem matérias ainda — quem
+    // completa é o PDF na aba Jogar edital. As questões atuais ficam
+    // guardadas no esqueleto para o applyImportedEdital remapear as de
+    // matérias de mesmo nome; respostas e histórico não são tocados.
+    const cebraspe = (item.banca ?? "").toLowerCase().includes("cebraspe");
+    const next: Concurso = {
+      id: uid("concurso"),
+      name: item.cargo ? `${item.orgao} — ${item.cargo}` : item.orgao,
+      orgao: item.orgao,
+      cargo: item.cargo ?? "",
+      banca: item.banca ?? "A definir",
+      ano: Number((item.provaData ?? item.inscricoesAte).slice(0, 4)) || new Date().getFullYear(),
+      status: diasRestantes(item, new Date()) >= 0 ? "inscricoes-abertas" : "edital-publicado",
+      subjects: [],
+      questions: concurso.questions,
+      examDurationMinutes: 240,
+      examFormat: cebraspe ? "certo-errado" : "multipla-escolha",
+      penaltyPerError: cebraspe ? 1 : 0,
+    };
+    setConcurso(next);
+    saveConcurso(next);
+    setFilterSubject("all");
+    setFilterTopic("all");
+    setTopicSubjectId("");
+    setQSubjectId("");
+    setQTopicId("");
+    setSimQuestions([]);
+    setSimFinished(false);
+    setTab("importar");
+    setNotice(
+      `Boa escolha! Agora joga o PDF do edital de ${item.orgao} aqui para montar matérias e tópicos.`,
+    );
+  }
+
+  function applyImportedQuestions(imported: Omit<Question, "id">[]) {
+    // Duplicadas (mesmo enunciado normalizado) são puladas e contadas —
+    // tanto contra o banco atual quanto dentro do próprio lote.
+    const seen = new Set(concurso.questions.map((q) => normalizeName(q.statement)));
+    const fresh: Question[] = [];
+    let skipped = 0;
+    for (const q of imported) {
+      const key = normalizeName(q.statement);
+      if (seen.has(key)) {
+        skipped++;
+        continue;
+      }
+      seen.add(key);
+      fresh.push({ ...q, id: uid("question") });
+    }
+    const next: Concurso = { ...concurso, questions: [...concurso.questions, ...fresh] };
+    setConcurso(next);
+    saveConcurso(next);
+    setFilterSubject("all");
+    setFilterTopic("all");
+    setPracticeIndex(0);
+    setSelectedOption(null);
+    setRevealed(false);
+    setTab("questoes");
+    setNotice(
+      `Prova importada: ${fresh.length} questão(ões) adicionadas ao banco${skipped > 0 ? `, ${skipped} duplicada(s) puladas` : ""}. Bora praticar!`,
+    );
+  }
+
+  // todayKey só existe após hidratar (localStorage) — nada de new Date() no render/prerender.
+  const today = todayKey;
+
+  /** Erro vira flashcard (ou volta pra fila, se já existia). */
+  function registrarErro(question: Question) {
+    setEstudo((prev) => {
+      const result = registerQuestionError(prev.cards, question, {
+        newId: uid("card"),
+        today,
+        subjectName: getSubjectName(concurso, question.subjectId),
+      });
+      return { ...prev, cards: result.cards };
+    });
+  }
+
+  function gradeCard(card: Flashcard, grade: ReviewGrade) {
+    setEstudo((prev) => ({
+      ...prev,
+      cards: prev.cards.map((c) => (c.id === card.id ? reviewCard(c, grade, today) : c)),
+      reviewLog: [{ cardId: card.id, grade, reviewedAt: today, intervalDays: card.intervalDays }, ...prev.reviewLog].slice(0, 2000),
+    }));
+  }
+
+  function addManualCard(input: { front: string; back: string; subjectId?: string; topicId?: string }) {
+    const card = newCard({ id: uid("card"), ...input, source: "manual", today });
+    setEstudo((prev) => ({ ...prev, cards: [card, ...prev.cards] }));
+    setNotice("Flashcard criado — ele já entra na fila de hoje.");
+  }
+
+  function makeCardFromQuestion(question: Question) {
+    setEstudo((prev) => {
+      if (prev.cards.some((c) => c.questionId === question.id)) return prev;
+      const card = cardFromQuestion(question, {
+        id: uid("card"),
+        today,
+        subjectName: getSubjectName(concurso, question.subjectId),
+        source: "questao",
+      });
+      return { ...prev, cards: [card, ...prev.cards] };
+    });
+    setNotice("Questão virou flashcard na revisão.");
+  }
+
+  function refazerQuestao(question: Question) {
+    const index = concurso.questions.findIndex((q) => q.id === question.id);
+    pendingPracticeIndex.current = Math.max(0, index);
+    setFilterSubject("all");
+    setFilterTopic("all");
+    setPracticeIndex(Math.max(0, index));
+    setSelectedOption(null);
+    setRevealed(false);
+    setTab("questoes");
+  }
+
+  function saveSummary(subjectName: string, topicId: string, topicName: string, text: string) {
+    const key = summaryKey(subjectName, topicName);
+    setEstudo((prev) => {
+      const summaries = { ...prev.summaries };
+      if (text.trim()) {
+        summaries[key] = { text, topicId, subjectName, topicName, updatedAt: new Date().toISOString() };
+      } else {
+        delete summaries[key];
+      }
+      return { ...prev, summaries };
+    });
+    setNotice(text.trim() ? "Resumo salvo." : "Resumo apagado.");
+  }
+
+  function summaryToCard(subjectId: string, subjectName: string, topicId: string, topicName: string, text: string) {
+    const card = newCard({
+      id: uid("card"),
+      front: `O que você lembra de ${topicName}?`,
+      back: text,
+      subjectId,
+      topicId,
+      source: "manual",
+      today,
+    });
+    setEstudo((prev) => ({ ...prev, cards: [card, ...prev.cards] }));
+    setNotice(`Resumo de ${topicName} virou flashcard (${subjectName}).`);
+  }
+
+  function importEstudo(text: string) {
+    const result = importEstudoJSON(estudo, text);
+    if (!result) {
+      setNotice("Arquivo não reconhecido — exporte pelo botão Exportar JSON da aba Revisar.");
+      return;
+    }
+    setEstudo(result.state);
+    setNotice(`Importado: ${result.cards} flashcard(s) e ${result.summaries} resumo(s) mesclados.`);
+  }
 
   function toggleTopic(subjectId: string, topicId: string) {
     setConcurso((prev) => ({
@@ -208,9 +474,18 @@ export default function App() {
   function answerCurrentQuestion() {
     if (!currentQuestion || selectedOption === null || revealed) return;
     const correct = selectedOption === currentQuestion.answerIndex;
-    const entry: StudyAnswer = { questionId: currentQuestion.id, selectedIndex: selectedOption, correct, answeredAt: new Date().toISOString() };
+    const entry: StudyAnswer = {
+      questionId: currentQuestion.id,
+      selectedIndex: selectedOption,
+      correct,
+      answeredAt: new Date().toISOString(),
+      timeSpentSeconds: practiceShownAt.current
+        ? Math.max(1, Math.round((Date.now() - practiceShownAt.current) / 1000))
+        : undefined,
+    };
     addAnswer(entry);
     setAnswers((prev) => [entry, ...prev].slice(0, 500));
+    if (!correct) registrarErro(currentQuestion);
     setRevealed(true);
   }
 
@@ -313,6 +588,77 @@ export default function App() {
     setSimFinished(true);
   }
 
+  function updateExamConfig(config: ExamConfig) {
+    setConcurso((prev) => ({
+      ...prev,
+      examDurationMinutes: config.durationMinutes,
+      examFormat: config.format,
+      penaltyPerError: config.penaltyPerError,
+    }));
+  }
+
+  function recordSimuladoFiel(completion: SimuladoFielCompletion) {
+    const simuladoRecordId = `sim-fiel-${completion.startedAt}`;
+    // Só questões respondidas entram no histórico (branco não é erro e não
+    // conta para streak/desempenho). Cada resposta entra uma única vez,
+    // na entrega — igual às demais, conta no desempenho e nos insights.
+    const entries: StudyAnswer[] = completion.questions
+      .filter((q) => completion.chosen[q.id] !== undefined)
+      .map((q) => ({
+        questionId: q.id,
+        selectedIndex: completion.chosen[q.id],
+        correct: completion.chosen[q.id] === q.answerIndex,
+        answeredAt: new Date(completion.finishedAt).toISOString(),
+        timeSpentSeconds: completion.dwellSeconds[q.id] ?? 0,
+        simuladoId: simuladoRecordId,
+        timedOut: false,
+      }));
+    const nextAnswers = [...entries, ...answers].slice(0, 500);
+    saveAnswers(nextAnswers);
+    setAnswers(nextAnswers);
+    // Erros do simulado fiel entram na revisão espaçada (sem duplicar).
+    const wrongQuestions = completion.questions.filter(
+      (q) => completion.chosen[q.id] !== undefined && completion.chosen[q.id] !== q.answerIndex,
+    );
+    if (wrongQuestions.length > 0) {
+      setEstudo((prev) => {
+        let cards = prev.cards;
+        for (const q of wrongQuestions) {
+          cards = registerQuestionError(cards, q, {
+            newId: uid("card"),
+            today,
+            subjectName: getSubjectName(concurso, q.subjectId),
+          }).cards;
+        }
+        return { ...prev, cards };
+      });
+    }
+
+    const record: SimuladoRecord = {
+      id: simuladoRecordId,
+      startedAt: new Date(completion.startedAt).toISOString(),
+      finishedAt: new Date(completion.finishedAt).toISOString(),
+      totalQuestions: completion.score.total,
+      correctAnswers: completion.score.correct,
+      elapsedSeconds: completion.elapsedSeconds,
+      timeLimitSeconds: completion.timeLimitSeconds,
+      timedOut: completion.timedOut,
+      distribution: completion.distribution.map((d) => ({
+        subjectId: d.subjectId,
+        subjectName: d.subjectName,
+        questionCount: d.included,
+      })),
+      mode: "fiel",
+      wrongAnswers: completion.score.wrong,
+      blankAnswers: completion.score.blank,
+      netScore: completion.score.netScore,
+      penaltyPerError: completion.config.penaltyPerError,
+      examFormat: completion.config.format,
+    };
+    addSimulado(record);
+    setSimulados((prev) => [record, ...prev].slice(0, 30));
+  }
+
   useEffect(() => {
     if (!simStartedAt || simFinished) return;
     const timer = setInterval(() => setSimNow(Date.now()), 250);
@@ -326,6 +672,7 @@ export default function App() {
 
     const current = simQuestions[simIndex];
     if (current && simAnswers[current.id] === undefined) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- encerra ao estourar o tempo
       commitSimAnswer(current, null, true, simuladoId(simStartedAt));
     }
     finishSimulado(true);
@@ -403,6 +750,13 @@ export default function App() {
     setSimTimedOutIds([]);
     clearSimulados();
     setSimulados([]);
+    clearEstudo();
+    setEstudo(emptyEstudo());
+    try {
+      localStorage.removeItem("facilita-concurso:simulado-fiel:draft:v1");
+    } catch {
+      // sem localStorage: nada a limpar
+    }
     setDailySelected(null);
     setDailyRevealed(false);
     setNotice("Dados de exemplo restaurados.");
@@ -423,8 +777,107 @@ export default function App() {
     [dailyQuestion, todayAnswers],
   );
 
+  const perfil = useMemo(
+    () =>
+      todayKey
+        ? buildPerfil({
+            concurso,
+            answers,
+            cards: estudo.cards,
+            reviewLog: estudo.reviewLog,
+            simulados,
+            today: todayKey,
+          })
+        : null,
+    [concurso, answers, estudo.cards, estudo.reviewLog, simulados, todayKey],
+  );
+  const perfilRecomendacoes = useMemo(
+    () => (perfil ? recomendacoes(perfil, concurso) : []),
+    [perfil, concurso],
+  );
+
+  const dailySession = useMemo(
+    () => (todayKey ? buildDailySession(concurso, answers, estudo.cards, todayKey, perfil) : null),
+    [concurso, answers, estudo.cards, todayKey, perfil],
+  );
+
+  function handleRecomendacao(rec: Recomendacao) {
+    switch (rec.acao.tipo) {
+      case "revisar":
+        setTab("revisar");
+        break;
+      case "praticar-materia":
+        if (rec.acao.alvo) {
+          setFilterSubject(rec.acao.alvo);
+          setFilterTopic("all");
+        }
+        setTab("questoes");
+        break;
+      case "resumo-topico":
+        setTab("edital");
+        break;
+      case "simulado":
+        setTab("simulado");
+        break;
+      case "descansar":
+        setNotice("Combinado: hoje leve. Amanhã a sessão te espera.");
+        break;
+    }
+  }
+  const sessionDoneIds = useMemo(() => {
+    if (!dailySession) return new Set<string>();
+    const done = new Set(estudo.session.date === todayKey ? estudo.session.done : []);
+    // Conclusão automática pelo que o aluno já fez hoje:
+    for (const item of dailySession.items) {
+      if (item.kind === "revisoes" && item.count > 0 && dueCards(estudo.cards, todayKey).length === 0) done.add(item.id);
+      if (item.kind === "questoes" && item.subjectId && item.count > 0) {
+        const answeredFocus = todayAnswers.filter(
+          (a) => concurso.questions.find((q) => q.id === a.questionId)?.subjectId === item.subjectId,
+        ).length;
+        if (answeredFocus >= item.count) done.add(item.id);
+      }
+      if (item.kind === "topico" && item.topicId) {
+        const topic = concurso.subjects.find((s) => s.id === item.subjectId)?.topics.find((tp) => tp.id === item.topicId);
+        if (topic?.studied) done.add(item.id);
+      }
+    }
+    return done;
+  }, [dailySession, estudo.session, estudo.cards, todayKey, todayAnswers, concurso]);
+
+  function toggleSessionItem(item: SessionItem) {
+    setEstudo((prev) => {
+      const done = new Set(prev.session.date === todayKey ? prev.session.done : []);
+      if (done.has(item.id)) done.delete(item.id);
+      else done.add(item.id);
+      return { ...prev, session: { date: todayKey, done: [...done] } };
+    });
+  }
+
+  function startSessionItem(item: SessionItem) {
+    if (item.kind === "revisoes") setTab("revisar");
+    else if (item.kind === "questoes") {
+      if (item.subjectId) {
+        setFilterSubject(item.subjectId);
+        setFilterTopic("all");
+      }
+      setTab("questoes");
+    } else setTab("edital");
+  }
+
+  function startDailySession() {
+    if (!dailySession) return;
+    const next = dailySession.items.find((item) => item.count > 0 && !sessionDoneIds.has(item.id))
+      ?? dailySession.items[0];
+    if (next) startSessionItem(next);
+  }
+
+  useEffect(() => {
+    dailyShownAt.current = Date.now();
+  }, [dailyQuestion?.id, tab]);
+
   useEffect(() => {
     if (dailyAnswer) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reflete resposta já salva
       setDailySelected(dailyAnswer.selectedIndex);
       setDailyRevealed(true);
     } else {
@@ -441,9 +894,13 @@ export default function App() {
       selectedIndex: dailySelected,
       correct,
       answeredAt: new Date().toISOString(),
+      timeSpentSeconds: dailyShownAt.current
+        ? Math.max(1, Math.round((Date.now() - dailyShownAt.current) / 1000))
+        : undefined,
     };
     addAnswer(entry);
     setAnswers((prev) => [entry, ...prev].slice(0, 500));
+    if (!correct) registrarErro(dailyQuestion);
     setDailyRevealed(true);
   }
 
@@ -514,6 +971,47 @@ export default function App() {
               <StatCard label="Questões no banco" value={String(concurso.questions.length)} detail="Prontas para praticar" color="#14213D" />
               <StatCard label="Aproveitamento" value={`${accuracy}%`} detail="Acertos nas respostas registradas" color="#0E7C66" />
             </section>
+
+            {dailySession && (
+              <section className="rounded-3xl border border-[#bfe3d9] bg-gradient-to-r from-[#F0FAF8] to-white p-5 shadow-sm">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-wide text-[#0E7C66]">Sessão do dia</p>
+                    <h2 className="text-lg font-semibold text-[#14213D]">Sua sessão de hoje (~{dailySession.estimatedMinutes} min)</h2>
+                    <p className="mt-1 text-sm text-slate-600">Montada do seu desempenho real — cada item diz o porquê.</p>
+                  </div>
+                  <button onClick={startDailySession} className="self-start rounded-full bg-[#0E7C66] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0a6654]">
+                    Começar
+                  </button>
+                </div>
+                <ul className="mt-4 space-y-2">
+                  {dailySession.items.map((item) => {
+                    const done = sessionDoneIds.has(item.id);
+                    return (
+                      <li key={item.id} className="flex items-start gap-3 rounded-2xl border border-[#d7eae6] bg-white p-3.5">
+                        <input
+                          type="checkbox"
+                          checked={done}
+                          onChange={() => toggleSessionItem(item)}
+                          className="mt-1 h-4 w-4 rounded border-slate-300 text-[#0E7C66] focus:ring-[#0E7C66]"
+                          aria-label={`Marcar "${item.title}" como feito`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className={`text-sm font-semibold ${done ? "text-slate-400 line-through" : "text-[#14213D]"}`}>{item.title}</p>
+                          <p className="mt-0.5 text-xs leading-5 text-slate-500">{item.why}</p>
+                        </div>
+                        {!done && item.count > 0 && (
+                          <button onClick={() => startSessionItem(item)} className="shrink-0 rounded-full border border-[#d7eae6] bg-white px-3 py-1.5 text-xs font-semibold text-[#0E7C66] hover:bg-[#f2faf8]">
+                            Ir
+                          </button>
+                        )}
+                        {done && <span className="shrink-0 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-800">feito ✓</span>}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            )}
 
             {(learningSignals.length > 0 || nextTopicSuggestion) && (
               <section className="rounded-3xl border border-[#f0dfb7] bg-gradient-to-r from-[#FFF9E8] to-white p-5 shadow-sm">
@@ -592,6 +1090,9 @@ export default function App() {
                         Gabarito: <span className="font-semibold">{String.fromCharCode(65 + dailyQuestion.answerIndex)}</span>
                         {dailyQuestion.explanation ? ` — ${dailyQuestion.explanation}` : ""}
                       </p>
+                      {dailySelected !== dailyQuestion.answerIndex && estudo.cards.some((c) => c.questionId === dailyQuestion.id) && (
+                        <p className="mt-2 inline-block rounded-full bg-[#FFF6D8] px-2.5 py-1 text-xs font-semibold text-[#9a6b00]">entrou na revisão — volta no prazo certo</p>
+                      )}
                     </div>
                   )}
 
@@ -695,6 +1196,18 @@ export default function App() {
           </div>
         )}
 
+        {tab === "descobrir" && (
+          <Descobrir currentName={concurso.name} onEstudar={estudarParaCatalogo} />
+        )}
+
+        {tab === "importar" && (
+          <EditalImport currentName={concurso.name} onApply={applyImportedEdital} />
+        )}
+
+        {tab === "prova" && (
+          <ProvaImport concurso={concurso} onApply={applyImportedQuestions} />
+        )}
+
         {tab === "edital" && (
           <div className="space-y-6">
             <section className="rounded-2xl border border-[#d7eae6] bg-white p-5 shadow-sm">
@@ -725,10 +1238,21 @@ export default function App() {
                     <div className="mb-4 h-2 rounded-full bg-[#e7f1ef]"><div className="h-2 rounded-full bg-[#0E7C66]" style={{ width: `${pct}%` }} /></div>
                     <div className="space-y-2">
                       {subject.topics.map((topic) => (
-                        <label key={topic.id} className="flex cursor-pointer items-start gap-3 rounded-xl border border-[#edf3f2] px-3 py-2.5 hover:bg-[#f8fcfb]">
-                          <input type="checkbox" checked={topic.studied} onChange={() => toggleTopic(subject.id, topic.id)} className="mt-1 h-4 w-4 rounded border-slate-300 text-[#0E7C66] focus:ring-[#0E7C66]" />
-                          <span className={`text-sm ${topic.studied ? "text-slate-500 line-through" : "text-slate-700"}`}>{topic.name}</span>
-                        </label>
+                        <div key={topic.id} className="rounded-xl border border-[#edf3f2] px-3 py-2.5 hover:bg-[#f8fcfb]">
+                          <label className="flex cursor-pointer items-start gap-3">
+                            <input type="checkbox" checked={topic.studied} onChange={() => toggleTopic(subject.id, topic.id)} className="mt-1 h-4 w-4 rounded border-slate-300 text-[#0E7C66] focus:ring-[#0E7C66]" />
+                            <span className={`text-sm ${topic.studied ? "text-slate-500 line-through" : "text-slate-700"}`}>{topic.name}</span>
+                          </label>
+                          <div className="pl-7">
+                            <TopicSummaryEditor
+                              subjectName={subject.name}
+                              topicName={topic.name}
+                              value={estudo.summaries[summaryKey(subject.name, topic.name)]?.text ?? ""}
+                              onSave={(text) => saveSummary(subject.name, topic.id, topic.name, text)}
+                              onMakeCard={(text) => summaryToCard(subject.id, subject.name, topic.id, topic.name, text)}
+                            />
+                          </div>
+                        </div>
                       ))}
                       {subject.topics.length === 0 && <p className="text-sm text-slate-500">Nenhum tópico cadastrado ainda.</p>}
                     </div>
@@ -799,6 +1323,9 @@ export default function App() {
                     <div className={`mt-5 rounded-2xl border p-4 ${selectedOption === currentQuestion.answerIndex ? "border-emerald-200 bg-emerald-50" : "border-[#f3c9c4] bg-[#FFF8F7]"}`}>
                       <p className={`font-semibold ${selectedOption === currentQuestion.answerIndex ? "text-emerald-800" : "text-[#b44a3f]"}`}>{selectedOption === currentQuestion.answerIndex ? "Boa! Você acertou." : "Quase. Vamos aprender com essa."}</p>
                       <p className="mt-1 text-sm text-slate-700">Gabarito: <span className="font-semibold">{String.fromCharCode(65 + currentQuestion.answerIndex)}</span>{currentQuestion.explanation ? ` — ${currentQuestion.explanation}` : ""}</p>
+                      {selectedOption !== currentQuestion.answerIndex && estudo.cards.some((c) => c.questionId === currentQuestion.id) && (
+                        <p className="mt-2 inline-block rounded-full bg-[#FFF6D8] px-2.5 py-1 text-xs font-semibold text-[#9a6b00]">entrou na revisão — volta no prazo certo</p>
+                      )}
                     </div>
                   )}
                   <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -818,8 +1345,62 @@ export default function App() {
           </div>
         )}
 
+        {tab === "revisar" && (
+          <Revisar
+            concurso={concurso}
+            answers={answers}
+            estudo={estudo}
+            today={today}
+            onGrade={gradeCard}
+            onAddCard={addManualCard}
+            onUpdateCard={(id, front, back) =>
+              setEstudo((prev) => ({
+                ...prev,
+                cards: prev.cards.map((c) => (c.id === id ? { ...c, front: front.trim(), back: back.trim() } : c)),
+              }))
+            }
+            onDeleteCard={(id) =>
+              setEstudo((prev) => ({ ...prev, cards: prev.cards.filter((c) => c.id !== id) }))
+            }
+            onMakeCardFromQuestion={makeCardFromQuestion}
+            onRefazer={refazerQuestao}
+            onImport={importEstudo}
+          />
+        )}
+
         {tab === "simulado" && (
           <div className="space-y-5">
+            <div className="flex flex-wrap gap-2" role="tablist" aria-label="Tipo de simulado">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={simMode === "fiel"}
+                onClick={() => setSimMode("fiel")}
+                className={`rounded-full px-5 py-2.5 text-sm font-semibold transition ${simMode === "fiel" ? "bg-[#0E7C66] text-white shadow-sm" : "border border-[#d7eae6] bg-white text-[#14213D] hover:bg-[#f2faf8]"}`}
+              >
+                🎯 Fiel à prova
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={simMode === "rapido"}
+                onClick={() => setSimMode("rapido")}
+                className={`rounded-full px-5 py-2.5 text-sm font-semibold transition ${simMode === "rapido" ? "bg-[#0E7C66] text-white shadow-sm" : "border border-[#d7eae6] bg-white text-[#14213D] hover:bg-[#f2faf8]"}`}
+              >
+                ⚡ Rápido
+              </button>
+            </div>
+
+            {simMode === "fiel" ? (
+              <SimuladoFiel
+                concurso={concurso}
+                answers={answers}
+                onConfigChange={updateExamConfig}
+                onComplete={recordSimuladoFiel}
+                onGoPractice={() => setTab("questoes")}
+              />
+            ) : (
+            <>
             <section className="rounded-2xl border border-[#d7eae6] bg-white p-5 shadow-sm">
               <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
                 <div>
@@ -949,6 +1530,8 @@ export default function App() {
                 );
               })()}
             </section>
+            </>
+            )}
           </div>
         )}
 
@@ -958,29 +1541,33 @@ export default function App() {
               <div className="flex items-start gap-4">
                 <span className="mt-0.5 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#FFF6D8] text-xl">✦</span>
                 <div>
-                  <p className="text-xs font-semibold uppercase tracking-wide text-[#9a6b00]">Insights da IA</p>
-                  <h2 className="text-lg font-semibold text-[#14213D]">Como você aprende melhor</h2>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-[#9a6b00]">Perfil de aprendizagem</p>
+                  <h2 className="text-lg font-semibold text-[#14213D]">Como você aprende — medido, não chutado</h2>
                   <p className="mt-1 text-sm text-slate-600">
-                    Esta primeira versão roda localmente no navegador e observa acertos, erros repetidos, tempo por questão e evolução nos simulados. Ela sugere o próximo foco sem punir erro: o objetivo é ajustar o caminho.
+                    Nada de questionário de &quot;estilo de aprendizagem&quot;: cada número aqui vem do que você realmente fez — respostas, tempo, revisões — com tamanho da amostra e confiança explícitos. Sem dado suficiente, a tela admite em vez de inventar.
                   </p>
                   <p className="mt-2 text-xs text-slate-500">
-                    Base técnico futura: mover esses sinais para um serviço com modelo open source (ex.: Ollama/Llama) quando o backend entrar, mantendo seus dados sob seu controle.
+                    Esta é a camada de medição. Uma IA explicando erros e gerando conteúdo pode entrar depois, usando estes dados — com custo aprovado antes.
                   </p>
                 </div>
               </div>
             </section>
 
+            {perfil && (
+              <PerfilAprendizagem perfil={perfil} recomendacoes={perfilRecomendacoes} onAcao={handleRecomendacao} />
+            )}
+
             <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
               <StatCard label="Respostas analisadas" value={String(answers.length)} detail="inclui prática, simulado e questão do dia" color="#14213D" />
               <StatCard label="Simulados registrados" value={String(simulados.length)} detail="histórico para comparar evolução" color="#0E7C66" />
               <StatCard label="Respostas lentas" value={String(slowAnswers)} detail="2+ minutos por questão" color="#d97706" />
-              <StatCard label="Sinais detectados" value={String(learningSignals.length)} detail="padrões observados pela IA local" color="#0E7C66" />
+              <StatCard label="Sinais detectados" value={String(learningSignals.length)} detail="padrões observados nos seus dados" color="#0E7C66" />
             </section>
 
             <section className="rounded-2xl border border-[#d7eae6] bg-white p-5 shadow-sm">
               <h3 className="text-lg font-semibold text-[#14213D]">Sinais observados</h3>
               {learningSignals.length === 0 ? (
-                <p className="mt-2 text-sm text-slate-600">Ainda não há sinais suficientes. Responda algumas questões para a IA aprender seu padrão.</p>
+                <p className="mt-2 text-sm text-slate-600">Ainda não há sinais suficientes. Responda algumas questões para o perfil aprender seu padrão.</p>
               ) : (
                 <div className="mt-4 space-y-3">
                   {learningSignals.map((signal, index) => {
