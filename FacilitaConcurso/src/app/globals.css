@@ -36,3 +36,34 @@ body {
   background: #0e7c66;
   color: white;
 }
+
+/* ===== Auditoria Impeccable mobile (23/12/2026) ===== */
+html { -webkit-text-size-adjust: 100%; }
+body { overflow-x: clip; font-size: 16px; }
+img, svg, video { max-width: 100%; }
+button, a, input, select, textarea, label { -webkit-tap-highlight-color: transparent; }
+button:active, a:active { opacity: .82; }
+:focus-visible { outline: 3px solid #ffc53d; outline-offset: 2px; border-radius: 6px; }
+input[type="checkbox"], input[type="radio"] { width: 22px; height: 22px; accent-color: #0e7c66; flex-shrink: 0; }
+.overflow-x-auto { -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+@media (pointer: coarse) {
+  button, [role="button"], summary { min-height: 44px; }
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea { min-height: 48px; font-size: 16px !important; }
+}
+@media (max-width: 639px) {
+  /* Navegação alcançável com o polegar: barra inferior rolável com snap */
+  .app-nav {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+    margin: 0; padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+    background: rgba(255,255,255,.96); backdrop-filter: blur(8px);
+    border-top: 1px solid #d7eae6; scroll-snap-type: x proximity;
+    scrollbar-width: none;
+  }
+  .app-nav::-webkit-scrollbar { display: none; }
+  .app-nav button { scroll-snap-align: center; min-height: 48px; padding-left: 18px; padding-right: 18px; }
+  .app-shell { padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
+  table { font-size: 14px; }
+}
+@supports (height: 100dvh) {
+  .min-h-screen { min-height: 100dvh; }
+}

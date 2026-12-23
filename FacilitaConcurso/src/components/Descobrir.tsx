@@ -1,8 +1,8 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  areasDoCatalogo,
+  AREAS_ATUACAO,
   catalogoDesatualizado,
   catalogoSeed,
   CATALOGO_ATUALIZADO_EM,
@@ -16,12 +16,15 @@ import {
   formatarVagas,
   ordenarCatalogo,
   parseCatalogoJSON,
+  REGIOES,
   statusPorData,
-  ufsDoCatalogo,
+  UFS,
   type CatalogoConcurso,
   type OrdenacaoCatalogo,
   type StatusCatalogo,
 } from "@/lib/catalogo";
+import type { DescobrirPreset } from "@/components/BoasVindas";
+import { scopedKey } from "@/lib/auth";
 import { uid } from "@/lib/storage";
 
 const FAVORITOS_KEY = "facilita-concurso:catalogo-favoritos:v1";
@@ -62,6 +65,7 @@ const statusInfo: Record<StatusCatalogo, { label: string; className: string }> =
   "ultimo-dia": { label: "Último dia!", className: "border-[#ffc9c0] bg-[#fff0ec] text-[#b23a26]" },
   encerrando: { label: "Encerrando", className: "border-[#f0d48a] bg-[#fff7dd] text-[#8a6100]" },
   aberto: { label: "Inscrições abertas", className: "border-[#bfe3d9] bg-[#ecf8f4] text-[#0f5f50]" },
+  "em-breve": { label: "Inscrições em breve", className: "border-[#e6d4a8] bg-[#fffdf6] text-[#8a6100]" },
   "encerrado-prova-futura": { label: "Inscrições encerradas · prova a caminho", className: "border-[#c9d4e8] bg-[#eef2fa] text-[#14213D]" },
   encerrado: { label: "Encerrado", className: "border-slate-200 bg-slate-100 text-slate-500" },
 };
@@ -70,6 +74,11 @@ function prazoTexto(item: CatalogoConcurso, hoje: Date): string {
   const status = statusPorData(item, hoje);
   const dias = diasRestantes(item, hoje);
   const prova = diasParaProva(item, hoje);
+  if (status === "em-breve") {
+    return item.inscricoesInicio
+      ? `Inscrições de ${formatarData(item.inscricoesInicio)} até ${formatarData(item.inscricoesAte)} — já dá pra começar a estudar.`
+      : `Inscrições em breve, até ${formatarData(item.inscricoesAte)} — já dá pra começar a estudar.`;
+  }
   if (status === "ultimo-dia") return `Inscrições só até hoje (${formatarData(item.inscricoesAte)}). Se for o seu, não deixa pra amanhã!`;
   if (estaAberto(status)) {
     return `Inscrições até ${formatarData(item.inscricoesAte)} — ${dias === 1 ? "falta 1 dia" : `faltam ${dias} dias`}.`;
@@ -112,23 +121,40 @@ const emptyForm: FormState = {
   fonteUrl: "",
 };
 
+type RespostaApi = {
+  fonte: string;
+  fonteUrl?: string;
+  dataAtual?: string;
+  totalEncontrado: number;
+  mostrando: number;
+  itens: CatalogoConcurso[];
+};
+
 export default function Descobrir({
   currentName,
   onEstudar,
+  preset,
 }: {
   currentName: string;
   onEstudar: (item: CatalogoConcurso) => void;
+  preset?: DescobrirPreset;
 }) {
   const [hoje] = useState(() => new Date());
   const [busca, setBusca] = useState("");
-  const [area, setArea] = useState("todas");
+  const [modoBusca, setModoBusca] = useState<"termo" | "cargo">("termo");
+  const [regiao, setRegiao] = useState(preset?.regiao ?? "todas");
+  const [area, setArea] = useState(preset?.area ?? "todas");
   const [uf, setUf] = useState("todas");
   const [status, setStatus] = useState("abertos");
+  const [aoVivo, setAoVivo] = useState<RespostaApi | null>(null);
+  const [carregando, setCarregando] = useState(true);
+  const [fallback, setFallback] = useState(false);
+  const [tentativa, setTentativa] = useState(0);
   const [salarioMinimo, setSalarioMinimo] = useState(0);
   const [ordenacao, setOrdenacao] = useState<OrdenacaoCatalogo>("prazo");
   const [somenteFavoritos, setSomenteFavoritos] = useState(false);
-  const [favoritos, setFavoritos] = useState<string[]>(() => loadJSON<string[]>(FAVORITOS_KEY, []));
-  const [locais, setLocais] = useState<CatalogoConcurso[]>(() => loadJSON<CatalogoConcurso[]>(LOCAL_KEY, []));
+  const [favoritos, setFavoritos] = useState<string[]>(() => loadJSON<string[]>(scopedKey(FAVORITOS_KEY), []));
+  const [locais, setLocais] = useState<CatalogoConcurso[]>(() => loadJSON<CatalogoConcurso[]>(scopedKey(LOCAL_KEY), []));
   const [expandidoId, setExpandidoId] = useState<string | null>(null);
   const [confirmando, setConfirmando] = useState<{ id: string; tipo: "estudar" | "remover" } | null>(null);
   const [showForm, setShowForm] = useState(false);
@@ -137,15 +163,58 @@ export default function Descobrir({
   const [mensagem, setMensagem] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  // Item local com o mesmo id sobrescreve o da curadoria (importação/edição).
+  // Busca viva na PCI (via /api/concursos): região, termo/cargo e UF vão
+  // para a API; área/situação/salário filtram aqui sobre o retorno (30).
+  // Educação usa a listagem de professores da fonte quando não há busca.
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setCarregando(true);
+      const params = new URLSearchParams();
+      const texto = busca.trim();
+      if (texto.length >= 2) params.set(modoBusca, texto);
+      else if (regiao !== "todas" && regiao !== "nacional") params.set("regiao", regiao);
+      if (uf !== "todas" && uf !== "nacional") params.set("uf", uf);
+      if (texto.length < 2 && area === "educação") params.set("professores", "1");
+      try {
+        const res = await fetch(`/api/concursos?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = (await res.json()) as RespostaApi;
+        setAoVivo(data);
+        setFallback(false);
+      } catch (error) {
+        if ((error as Error).name === "AbortError") return;
+        // Fonte fora do ar: catálogo curado local, com aviso na tela.
+        setAoVivo(null);
+        setFallback(true);
+      } finally {
+        if (!controller.signal.aborted) setCarregando(false);
+      }
+    }, 500);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [busca, modoBusca, regiao, uf, area, tentativa]);
+
+  // Base viva (ou seed no fallback) + itens locais + favoritos do seed
+  // que não vieram nos 30 atuais. Local sobrescreve pelo mesmo id.
   const itens = useMemo(() => {
-    const porId = new Map(catalogoSeed.map((item) => [item.id, item]));
+    const base = aoVivo ? aoVivo.itens : catalogoSeed;
+    const porId = new Map(base.map((item) => [item.id, item]));
+    if (aoVivo) {
+      for (const item of catalogoSeed) {
+        if (favoritos.includes(item.id) && !porId.has(item.id)) porId.set(item.id, item);
+      }
+    }
     for (const item of locais) porId.set(item.id, item);
     return [...porId.values()];
-  }, [locais]);
+  }, [aoVivo, locais, favoritos]);
 
-  const areas = useMemo(() => areasDoCatalogo(itens), [itens]);
-  const ufs = useMemo(() => ufsDoCatalogo(itens), [itens]);
+  const areas = AREAS_ATUACAO;
+  const ufs = [...UFS, "nacional"];
   const favoritosSet = useMemo(() => new Set(favoritos), [favoritos]);
 
   const visiveis = useMemo(
@@ -153,13 +222,23 @@ export default function Descobrir({
       ordenarCatalogo(
         filtrarCatalogo(
           itens,
-          { busca, area, uf, status, salarioMinimo, somenteFavoritos, favoritos: favoritosSet },
+          {
+            // Ao vivo, termo/cargo já foi para a API; no fallback, filtra aqui.
+            busca: fallback ? busca : "",
+            area,
+            uf,
+            regiao,
+            status,
+            salarioMinimo,
+            somenteFavoritos,
+            favoritos: favoritosSet,
+          },
           hoje,
         ),
         ordenacao,
         hoje,
       ),
-    [itens, busca, area, uf, status, salarioMinimo, somenteFavoritos, favoritosSet, ordenacao, hoje],
+    [itens, busca, fallback, area, uf, regiao, status, salarioMinimo, somenteFavoritos, favoritosSet, ordenacao, hoje],
   );
 
   const abertos = itens.filter((i) => estaAberto(statusPorData(i, hoje))).length;
@@ -172,12 +251,12 @@ export default function Descobrir({
   function toggleFavorito(id: string) {
     const next = favoritosSet.has(id) ? favoritos.filter((f) => f !== id) : [...favoritos, id];
     setFavoritos(next);
-    saveJSON(FAVORITOS_KEY, next);
+    saveJSON(scopedKey(FAVORITOS_KEY), next);
   }
 
   function persistLocais(next: CatalogoConcurso[]) {
     setLocais(next);
-    saveJSON(LOCAL_KEY, next);
+    saveJSON(scopedKey(LOCAL_KEY), next);
   }
 
   function adicionarConcurso() {
@@ -251,6 +330,7 @@ export default function Descobrir({
 
   function limparFiltros() {
     setBusca("");
+    setRegiao("todas");
     setArea("todas");
     setUf("todas");
     setStatus("abertos");
@@ -265,42 +345,85 @@ export default function Descobrir({
           <div>
             <h2 className="text-lg font-semibold text-[#14213D]">Descobrir concursos</h2>
             <p className="mt-1 text-sm text-slate-600">
-              {abertos} com inscrições abertas
+              {carregando
+                ? "Buscando concursos atualizados…"
+                : aoVivo
+                  ? `${aoVivo.totalEncontrado.toLocaleString("pt-BR")} concurso(s) encontrado(s)${regiao !== "todas" ? ` — ${REGIOES.find((r) => r.id === regiao)?.label ?? regiao}` : " no Brasil"} · mostrando ${aoVivo.mostrando} (a fonte devolve 30 por consulta; refine por região, UF, área ou cargo)`
+                  : `${abertos} com inscrições abertas no catálogo local`}
               {encerrando > 0 ? ` · ${encerrando} encerrando em até 7 dias` : ""}
               {favoritos.length > 0 ? ` · ${favoritos.length} favorito(s)` : ""}. Achou o seu?
               Toque em <strong>Estudar para este</strong> e a gente monta o plano a partir do edital.
             </p>
           </div>
-          {desatualizado && (
+          {fallback && desatualizado && (
             <span className="rounded-full border border-[#f0d48a] bg-[#fff7dd] px-3 py-1 text-xs font-semibold text-[#8a6100]">
-              Catálogo pode estar desatualizado
+              Catálogo local pode estar desatualizado
             </span>
           )}
         </div>
-        <p className="mt-3 rounded-xl bg-[#E6F4F1] px-4 py-3 text-sm text-[#0f5f50]">
-          Catálogo curado em {formatarData(CATALOGO_ATUALIZADO_EM)} — prazos e valores mudam, então
-          confira sempre o <strong>edital oficial na banca</strong> antes de se inscrever. Nada aqui
-          promete aprovação: o que a gente promete é caminho claro e constância.
-        </p>
+        {fallback ? (
+          <p className="mt-3 rounded-xl border border-[#f0d48a] bg-[#fff7dd] px-4 py-3 text-sm text-[#5c4700]">
+            Não consegui falar com a fonte viva agora — você está vendo o{" "}
+            <strong>catálogo curado local</strong> (curadoria de {formatarData(CATALOGO_ATUALIZADO_EM)}).{" "}
+            <button onClick={() => setTentativa((t) => t + 1)} className="font-semibold underline underline-offset-2">
+              Tentar de novo
+            </button>
+          </p>
+        ) : (
+          <p className="mt-3 rounded-xl bg-[#E6F4F1] px-4 py-3 text-sm text-[#0f5f50]">
+            Concursos da base da{" "}
+            {aoVivo?.fonteUrl ? (
+              <a href={aoVivo.fonteUrl} target="_blank" rel="noopener noreferrer" className="font-semibold underline underline-offset-2">
+                PCI Concursos ↗
+              </a>
+            ) : (
+              <strong>PCI Concursos</strong>
+            )}
+            {aoVivo?.dataAtual ? ` (atualizada em ${aoVivo.dataAtual})` : ""}, que eles atualizam
+            diariamente. Prazos e valores mudam — confira sempre o{" "}
+            <strong>edital oficial na banca</strong> antes de se inscrever. Nada aqui promete
+            aprovação: o que a gente promete é caminho claro e constância.
+          </p>
+        )}
         {mensagem && (
           <p className="mt-3 rounded-xl border border-[#bfe3d9] bg-[#ecf8f4] px-4 py-3 text-sm text-[#0f5f50]">
             {mensagem}
           </p>
         )}
 
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          <div className="sm:col-span-2 lg:col-span-1">
+        <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-3">
+          <div className="col-span-2 lg:col-span-1">
             <label className={labelClass} htmlFor="descobrir-busca">Buscar</label>
-            <input
-              id="descobrir-busca"
-              className={inputClass}
-              placeholder="Órgão, cargo ou banca…"
-              value={busca}
-              onChange={(e) => setBusca(e.target.value)}
-            />
+            <div className="flex gap-2">
+              <input
+                id="descobrir-busca"
+                className={inputClass}
+                placeholder={modoBusca === "cargo" ? "Ex.: professor, policial…" : "Órgão ou palavra-chave…"}
+                value={busca}
+                onChange={(e) => setBusca(e.target.value)}
+              />
+              <select
+                aria-label="Buscar por palavra-chave ou por cargo"
+                className="w-32 shrink-0 rounded-xl border border-[#d7eae6] bg-white px-2 py-2.5 text-sm text-[#14213D] outline-none focus:border-[#0E7C66]"
+                value={modoBusca}
+                onChange={(e) => setModoBusca(e.target.value as "termo" | "cargo")}
+              >
+                <option value="termo">Palavra-chave</option>
+                <option value="cargo">Cargo</option>
+              </select>
+            </div>
           </div>
           <div>
-            <label className={labelClass} htmlFor="descobrir-area">Área</label>
+            <label className={labelClass} htmlFor="descobrir-regiao">Região</label>
+            <select id="descobrir-regiao" className={inputClass} value={regiao} onChange={(e) => setRegiao(e.target.value)}>
+              <option value="todas">Todo o Brasil</option>
+              {REGIOES.map((r) => (
+                <option key={r.id} value={r.id}>{r.label}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={labelClass} htmlFor="descobrir-area">Área de atuação</label>
             <select id="descobrir-area" className={inputClass} value={area} onChange={(e) => setArea(e.target.value)}>
               <option value="todas">Todas as áreas</option>
               {areas.map((a) => (
@@ -321,6 +444,7 @@ export default function Descobrir({
             <label className={labelClass} htmlFor="descobrir-status">Situação</label>
             <select id="descobrir-status" className={inputClass} value={status} onChange={(e) => setStatus(e.target.value)}>
               <option value="abertos">Inscrições abertas</option>
+              <option value="em-breve">Inscrições em breve</option>
               <option value="ultimo-dia">Último dia</option>
               <option value="encerrando">Encerrando (até 7 dias)</option>
               <option value="encerrado-prova-futura">Encerradas, prova a caminho</option>
@@ -471,10 +595,15 @@ export default function Descobrir({
       </section>
 
       <p className="text-sm text-slate-600">
-        {visiveis.length} concurso(s) nessa busca.
+        {carregando ? "Carregando concursos…" : `${visiveis.length} concurso(s) nessa busca.`}
       </p>
 
-      {visiveis.length === 0 ? (
+      {carregando && visiveis.length === 0 ? (
+        <section className="rounded-2xl border border-[#d7eae6] bg-white p-8 text-center shadow-sm">
+          <p className="font-semibold text-[#14213D]">Buscando na PCI Concursos…</p>
+          <p className="mt-1 text-sm text-slate-600">Um instante — trazendo os concursos mais recentes.</p>
+        </section>
+      ) : visiveis.length === 0 ? (
         <section className="rounded-2xl border border-[#d7eae6] bg-white p-8 text-center shadow-sm">
           <p className="font-semibold text-[#14213D]">Nenhum concurso bateu com esses filtros.</p>
           <p className="mt-1 text-sm text-slate-600">
@@ -504,7 +633,7 @@ export default function Descobrir({
                     aria-pressed={favorito}
                     aria-label={favorito ? "Tirar dos favoritos" : "Favoritar"}
                     title={favorito ? "Tirar dos favoritos" : "Favoritar"}
-                    className={`shrink-0 rounded-full border px-3 py-1.5 text-base leading-none transition ${favorito ? "border-[#FFC53D] bg-[#fff7dd] text-[#b8860b]" : "border-[#d7eae6] bg-white text-slate-400 hover:text-[#b8860b]"}`}
+                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full border text-lg leading-none transition ${favorito ? "border-[#FFC53D] bg-[#fff7dd] text-[#b8860b]" : "border-[#d7eae6] bg-white text-slate-400 hover:text-[#b8860b]"}`}
                   >
                     {favorito ? "★" : "☆"}
                   </button>
@@ -548,8 +677,21 @@ export default function Descobrir({
 
                 {expandido && (
                   <div className="mt-3 space-y-1 rounded-xl bg-[#f7fcfb] px-4 py-3 text-sm text-slate-600">
-                    <p><strong className="text-[#14213D]">Área:</strong> {item.area}</p>
-                    <p><strong className="text-[#14213D]">Onde:</strong> {item.uf === "nacional" ? "Nacional" : item.uf}</p>
+                    <p><strong className="text-[#14213D]">Área:</strong> {item.area}{item.origem === "pci" ? " (inferida do título/cargos)" : ""}</p>
+                    <p><strong className="text-[#14213D]">Onde:</strong> {item.uf === "nacional" ? "Nacional" : item.uf}{item.regiao ? ` · ${REGIOES.find((r) => r.id === item.regiao)?.label ?? item.regiao}` : ""}</p>
+                    {item.formacao && (
+                      <p><strong className="text-[#14213D]">Formação:</strong> {item.formacao}</p>
+                    )}
+                    {item.cargos && item.cargos.length > 0 && (
+                      <p>
+                        <strong className="text-[#14213D]">Cargos{item.cargosTotal ? ` (${item.cargosTotal})` : ""}:</strong>{" "}
+                        {item.cargos.join(", ")}
+                        {item.cargosTotal && item.cargosTotal > item.cargos.length ? "…" : ""}
+                      </p>
+                    )}
+                    {item.inscricoesInicio && (
+                      <p><strong className="text-[#14213D]">Inscrições a partir de:</strong> {formatarData(item.inscricoesInicio)}</p>
+                    )}
                     <p><strong className="text-[#14213D]">Inscrições até:</strong> {formatarData(item.inscricoesAte)}</p>
                     {item.provaData && (
                       <p>
@@ -562,9 +704,14 @@ export default function Descobrir({
                     )}
                     <p>
                       <strong className="text-[#14213D]">Registro:</strong>{" "}
-                      {item.origem === "voce" ? "adicionado por você" : "curadoria"} em {formatarData(item.atualizadoEm)}
+                      {item.origem === "voce"
+                        ? "adicionado por você"
+                        : item.origem === "pci"
+                          ? "PCI Concursos"
+                          : "curadoria"}{" "}
+                      em {formatarData(item.atualizadoEm)}
                     </p>
-                    <p>Escolaridade, taxa e o resto das regras estão no edital oficial — confira na banca.</p>
+                    <p>Taxa, banca e o resto das regras estão no edital oficial — confira na banca.</p>
                   </div>
                 )}
 
@@ -598,7 +745,7 @@ export default function Descobrir({
                   <div className="mt-3 rounded-xl border border-[#ffc9c0] bg-[#fff0ec] px-4 py-3 text-sm text-[#7a2a1b]">
                     <p>Remover “{item.orgao}” do seu catálogo?</p>
                     <div className="mt-3 flex flex-wrap gap-2">
-                      <button onClick={() => removerLocal(item.id)} className="rounded-full bg-[#FF6B57] px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
+                      <button onClick={() => removerLocal(item.id)} className="rounded-full bg-[#c93a26] px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
                         Remover
                       </button>
                       <button onClick={() => setConfirmando(null)} className="rounded-full border border-[#d7eae6] bg-white px-4 py-2 text-sm font-semibold text-[#14213D]">
@@ -622,7 +769,7 @@ export default function Descobrir({
                       rel="noopener noreferrer"
                       className="rounded-full border border-[#d7eae6] bg-white px-4 py-2 text-sm font-semibold text-[#14213D] hover:bg-[#f2faf8]"
                     >
-                      Ver na fonte ↗
+                      {item.origem === "pci" ? "Ver na PCI ↗" : "Ver na fonte ↗"}
                     </a>
                   )}
                   <button

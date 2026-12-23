@@ -1,3 +1,4 @@
+import { scopedKey } from "./auth";
 import { normalizeName } from "./edital-parser";
 import { isValidFlashcard, type Flashcard, type ReviewLogEntry } from "./srs";
 
@@ -72,7 +73,7 @@ function sanitize(value: unknown): EstudoState {
 export function loadEstudo(): EstudoState {
   if (typeof window === "undefined") return emptyEstudo();
   try {
-    const raw = localStorage.getItem(ESTUDO_KEY);
+    const raw = localStorage.getItem(scopedKey(ESTUDO_KEY));
     if (!raw) return emptyEstudo();
     return sanitize(JSON.parse(raw));
   } catch {
@@ -83,7 +84,7 @@ export function loadEstudo(): EstudoState {
 export function saveEstudo(state: EstudoState) {
   if (typeof window === "undefined") return;
   try {
-    localStorage.setItem(ESTUDO_KEY, JSON.stringify(state));
+    localStorage.setItem(scopedKey(ESTUDO_KEY), JSON.stringify(state));
   } catch {
     // localStorage cheio/indisponível: o estado segue em memória na sessão.
   }
@@ -92,7 +93,7 @@ export function saveEstudo(state: EstudoState) {
 export function clearEstudo() {
   if (typeof window === "undefined") return;
   try {
-    localStorage.removeItem(ESTUDO_KEY);
+    localStorage.removeItem(scopedKey(ESTUDO_KEY));
   } catch {
     // nada a limpar
   }

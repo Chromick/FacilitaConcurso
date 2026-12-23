@@ -8,7 +8,8 @@ Foco inicial do exemplo: **área policial** (concurso PM-SP modelo).
 ## O que já tem no MVP
 
 - **Painel**: progresso do edital, desempenho por matéria, histórico recente.
-- **Descobrir concursos**: aba "Descobrir concursos" com catálogo curado de concursos abertos e encerrados com prova a caminho (curadoria manual datada, com link para a fonte e aviso para conferir o edital oficial na banca; selo de "pode estar desatualizado" após 7 dias). Busca e filtros por área, UF, situação e salário, ordenação por prazo/prova/salário/vagas, favoritos, detalhe expansível e botão **Estudar para este**, que cria o esqueleto do concurso e leva para o "Jogar edital". Dá para adicionar concursos ao catálogo local (salvo no aparelho, removível) e exportar/importar em JSON — é a manutenção sem backend até a coleta automática.
+- **Boas-vindas**: na primeira entrada de cada conta, apresentação rápida do que é o Facilita com dois caminhos — **Já tenho o edital** (PDF) ou **Quero descobrir concursos** (com atalhos de região/área) — mais "Explorar por conta própria". Não reaparece nos próximos logins daquela conta; dá para rever pelo botão **Como funciona** no cabeçalho.
+- **Descobrir concursos (vivo)**: aba "Descobrir concursos" buscando na base da **PCI Concursos** (MCP oficial público, via rota server-side `/api/concursos` com cache de ~6h; atribuição e data da fonte na tela). Filtros por **região**, **UF**, **área de atuação** (inferida do título/cargos; educação usa a listagem de professores da fonte), busca por palavra-chave ou **cargo**, situação (abertas/em breve) e salário; ordenação por prazo/prova/salário/vagas, favoritos, detalhe expansível (cargos, formação, prazo) e botão **Estudar para este**, que cria o esqueleto do concurso e leva para o "Jogar edital". A fonte devolve 30 por consulta (a tela mostra o total encontrado e pede refinamento) e a banca não vem nela ("ver na fonte") — confira sempre o edital oficial. Se a fonte não responder, cai para o **catálogo curado local** (curadoria de 22/12/2026) com aviso claro. Dá para adicionar concursos ao catálogo local (salvo no aparelho, removível) e exportar/importar em JSON.
 - **Questão do dia**: uma questão fixa por dia (sorteada de forma determinística pelo banco atual), com correção imediata.
 - **Streak**: sequência de dias estudando (dias com ao menos uma resposta registrada) e recorde pessoal.
 - **Meta diária**: acompanhamento de 10 questões por dia.
@@ -23,7 +24,8 @@ Foco inicial do exemplo: **área policial** (concurso PM-SP modelo).
 - **Resumo por tópico**: na aba Edital, cada tópico tem resumo editável do próprio aluno (com modelo-guia ideia central/pegadinhas/exemplos), salvo no aparelho por matéria+tópico normalizados — sobrevive a reimportar o edital — e botão para transformar o resumo em flashcard.
 - **Sessão do dia**: card no Painel (~15 min) montado do desempenho real: revisões devidas + questões da matéria mais fraca (mínimo de respostas; sem dado, vale o peso na prova) + um tópico não estudado, cada item com o porquê em uma linha e marcação de concluído (automática pelo que já fez hoje, ou manual).
 - **Cadastro manual**: adicionar matérias, tópicos e questões.
-- **Persistência local**: dados salvos no `localStorage` do navegador (sem backend neste MVP).
+- **Login inicial (local)**: tela de Entrar/Criar conta na abertura — sem sessão, só o login aparece. Conta e dados ficam **neste aparelho** por enquanto (senha guardada só como hash com salt, nunca em texto puro); cada conta tem seus dados separados no mesmo aparelho, e a primeira conta criada herda os dados que já existiam antes do login. Cabeçalho mostra seu nome e o botão **Sair** (não apaga dados). Sem sincronização nem recuperação de senha até o Supabase entrar.
+- **Persistência local**: dados salvos no `localStorage` do navegador, separados por usuário (sem backend neste MVP).
 - **Responsivo**: funciona bem no desktop e no celular.
 
 ## Stack
@@ -33,7 +35,7 @@ Foco inicial do exemplo: **área policial** (concurso PM-SP modelo).
 - Dados locais (mock + cadastro manual)
 - pdfjs-dist (extração de texto de PDF no navegador)
 
-> Próximo passo natural: coleta de fontes permitidas para o catálogo e, depois, persistência com banco (Supabase) e autenticação. Fase 1 (edital em PDF, prova antiga, simulado fiel; resta Supabase/auth), Fase 2 fatia 1 (descobrir concursos) e Fase 3 fatia 1 (estudo que fixa: SRS + erros + resumos + sessão do dia) já entraram — ver `ESTADO.md`. IA explicando/gerando conteúdo é fatia futura, com custo a aprovar.
+> Próximo passo natural: persistência com banco (Supabase) com autenticação de verdade — o login atual é local, neste aparelho. Fases 1–4 (primeiras fatias), login inicial, boas-vindas e Descobrir vivo (PCI) já entraram — ver `ESTADO.md`. IA explicando/gerando conteúdo é fatia futura, com custo a aprovar.
 
 ## Como rodar
 
@@ -46,8 +48,8 @@ Abra [http://localhost:3000](http://localhost:3000).
 
 ### Testar o "Descobrir concursos"
 
-1. Abra a aba **Descobrir concursos** e filtre por área/UF/salário (o padrão mostra só inscrições abertas).
-2. Favorite um concurso (estrela) e abra **Detalhes** para ver prazo, prova e fonte.
+1. Abra a aba **Descobrir concursos** (busca viva na PCI) e filtre por região/área de atuação/UF/salário, ou busque por palavra-chave/cargo.
+2. Favorite um concurso (estrela) e abra **Detalhes** para ver cargos, formação e prazo; **Ver na PCI** abre a notícia na fonte.
 3. Clique **Estudar para este**, confirme e jogue o PDF do edital na aba que abre.
 
 ### Testar o "Jogar edital"
@@ -74,15 +76,13 @@ Abra [http://localhost:3000](http://localhost:3000).
 - `npm run build` — build de produção
 - `npm run start` — roda o build
 - `npm run lint` — lint
-- `npm run test:parser` — teste do parser de edital (fixtures estilo FGV e Cebraspe)
-- `npm run test:prova` — teste do parser de prova/gabarito/classificação (fixtures estilo FGV e Cebraspe)
-- `npm run test:simulado` — teste do simulado fiel (distribuição, desvio, preferência, penalidade, duração do edital)
-- `npm run test:catalogo` — teste do catálogo Descobrir (status por data, filtros, ordenações, seed, importação JSON)
 
 ## Estrutura principal
 
 - `src/app/` — layout e página principal
-- `src/components/App.tsx` — interface do MVP
+- `src/components/App.tsx` — interface do MVP (portão de login + app)
+- `src/components/Login.tsx` — tela de Entrar/Criar conta
+- `src/lib/auth.ts` — usuários/sessão locais, hash de senha, namespace de dados por usuário
 - `src/components/EditalImport.tsx` — aba "Jogar edital" (upload, revisão)
 - `src/components/ProvaImport.tsx` — aba "Prova antiga" (upload prova+gabarito, revisão)
 - `src/components/SimuladoFiel.tsx` — simulado fiel (preparação, prova, resultado)
@@ -118,3 +118,6 @@ Abra [http://localhost:3000](http://localhost:3000).
 1. Responda questões na aba **Praticar** e revise flashcards na aba **Revisar** (o perfil precisa de uso real: primeira leitura confiável com ~30 respostas e 10 revisões).
 2. Abra a aba **Como você aprende**: cada métrica mostra amostra (n) e confiança; sem dado, ela admite em vez de inventar.
 3. Siga uma recomendação clicável e confira a **Sua sessão de hoje** no Painel — a matéria foco agora vem dos pesos do perfil (fraqueza × peso na prova × esquecimento), com o porquê citando o dado.
+
+## Mobile
+Auditoria Impeccable registrada em IMPECCABLE-MOBILE.md (navegação inferior no celular, alvos de toque ≥44px, instalável na tela inicial).

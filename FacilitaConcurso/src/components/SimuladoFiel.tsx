@@ -10,6 +10,7 @@ import {
   type ExamConfig,
   type SimuladoScore,
 } from "@/lib/simulado-fiel";
+import { scopedKey } from "@/lib/auth";
 import type { Concurso, Question, StudyAnswer } from "@/lib/types";
 
 export type SimuladoFielCompletion = {
@@ -51,7 +52,7 @@ function clockNow(): number {
 function loadDraft(concurso: Concurso): (Draft & { questions: Question[] }) | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = localStorage.getItem(DRAFT_KEY);
+    const raw = localStorage.getItem(scopedKey(DRAFT_KEY));
     if (!raw) return null;
     const draft = JSON.parse(raw) as Draft;
     if (draft.concursoId !== concurso.id || !Array.isArray(draft.questionIds) || draft.questionIds.length === 0) {
@@ -218,7 +219,7 @@ export default function SimuladoFiel({
       : Math.min(timeLimitSeconds, Math.max(0, Math.round((finishedAt - startedAt) / 1000)));
     const score = scoreSimulado(questions, chosen, examConfig.penaltyPerError);
     try {
-      localStorage.removeItem(DRAFT_KEY);
+      localStorage.removeItem(scopedKey(DRAFT_KEY));
     } catch {
       // sem localStorage: segue sem rascunho
     }
@@ -274,7 +275,7 @@ export default function SimuladoFiel({
       dwellSeconds: { ...dwellRef.current },
     };
     try {
-      localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+      localStorage.setItem(scopedKey(DRAFT_KEY), JSON.stringify(draft));
     } catch {
       // sem localStorage: prova segue só em memória
     }
@@ -283,7 +284,7 @@ export default function SimuladoFiel({
   function abandon() {
     finishedRef.current = true;
     try {
-      localStorage.removeItem(DRAFT_KEY);
+      localStorage.removeItem(scopedKey(DRAFT_KEY));
     } catch {
       // idem
     }
@@ -397,7 +398,7 @@ export default function SimuladoFiel({
           </div>
 
           <div className="mt-5 overflow-x-auto">
-            <table className="min-w-full text-left text-sm">
+            <table className="min-w-[540px] text-left text-sm">
               <thead>
                 <tr className="border-b border-[#e6f1ef] text-xs uppercase tracking-wide text-slate-500">
                   <th className="py-2 pr-3 font-semibold">Matéria</th>
@@ -553,7 +554,7 @@ export default function SimuladoFiel({
           )}
 
           <div className="mt-5 overflow-x-auto">
-            <table className="min-w-full text-left text-sm">
+            <table className="min-w-[540px] text-left text-sm">
               <thead>
                 <tr className="border-b border-[#e6f1ef] text-xs uppercase tracking-wide text-slate-500">
                   <th className="py-2 pr-3 font-semibold">Matéria</th>
@@ -773,7 +774,7 @@ export default function SimuladoFiel({
           <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
             Grade de questões — verde: respondida · amarelo: marcada p/ revisar
           </p>
-          <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto pr-1">
+          <div className="flex max-h-48 flex-wrap gap-2 overflow-y-auto pr-1">
             {questions.map((q, i) => {
               const answered = chosen[q.id] !== undefined;
               const qMarked = marked.includes(q.id);
@@ -783,7 +784,7 @@ export default function SimuladoFiel({
                   type="button"
                   onClick={() => goTo(i)}
                   aria-label={`Ir para a questão ${i + 1}${answered ? ", respondida" : ""}${qMarked ? ", marcada para revisar" : ""}`}
-                  className={`relative h-9 w-9 rounded-lg text-xs font-bold transition ${
+                  className={`relative h-11 w-11 rounded-lg text-sm font-bold transition ${
                     i === index
                       ? "bg-[#14213D] text-white ring-2 ring-[#FFC53D]"
                       : answered

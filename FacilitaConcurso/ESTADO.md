@@ -185,3 +185,54 @@ Bruno aprovou continuar. Regra de ouro: nada de rótulo de "estilo de aprendizag
 - Confiança sobe com uso real: com poucas respostas/revisões, as leituras são fracas ou ausentes — de propósito.
 - Tempo de respostas antigas (antes desta fatia, fora de simulado) e intervalo de revisões antigas não existem; essas amostras ficam fora de ritmo/faixas.
 - Histórico guardado é limitado (500 respostas, 2000 revisões) e vive no localStorage do aparelho até o Supabase.
+
+## Login inicial local + remoção dos testes (23/12/2026)
+
+Bruno pediu login inicial e retirar os testes. Sem backend ainda (Supabase é fatia futura).
+
+- **`src/lib/auth.ts`**: usuários em `facilita-concurso:users:v1` {id, name, email normalizado, salt, hash, hashAlg, createdAt} — senha nunca em texto puro: SHA-256(salt+senha) via `crypto.subtle`, com fallback documentado (não-criptográfico, só evita texto puro) em contexto sem subtle. Sessão em `facilita-concurso:session:v1` {userId, since}. `register` valida nome (≥2), e-mail válido e único neste aparelho, senha ≥6; `login` com erro genérico "E-mail ou senha incorretos."; `logout`/`currentUser`. Sem "esqueci minha senha" — sem backend não há recuperação, e a UI diz isso.
+- **Tela de login** (`src/components/Login.tsx`): identidade do projeto, alternar Entrar/Criar conta, mostrar/ocultar senha, erros em português, labels + autocomplete (name/email/current-password/new-password), responsiva. Linha honesta: "Sua conta e seus dados ficam neste aparelho por enquanto — sem sincronização e sem recuperação de senha ainda."
+- **Portão no App**: sem sessão, só a tela de login; com sessão, app normal com nome do usuário e botão **Sair** no cabeçalho (volta ao login sem apagar dados). Recarregar mantém a sessão. Sessão lida após montar (sem hidratação quebrada); `key={user.id}` remonta o app ao trocar de conta, sem resíduo do usuário anterior.
+- **Dados por usuário**: concurso, respostas, simulados, estudo (flashcards/resumos/log/sessão), favoritos/catálogo local e rascunho do simulado fiel namespaced com sufixo `:${userId}` via `scopedKey()` (storage.ts, estudo-storage.ts, Descobrir.tsx, SimuladoFiel.tsx, App.tsx). **Migração**: a primeira conta criada no aparelho copia os dados legados sem namespace (legado preservado); contas seguintes começam do seed.
+- **Testes removidos a pedido do Bruno**: apagados `scripts/test-*.mjs` (6 arquivos) e a pasta `scripts/`; scripts `test:*` fora do `package.json`; entradas `.tmp-*-test/` fora do `.gitignore` e do `eslint.config.mjs`. Botões "Testar com edital/prova de exemplo" da UI **ficam** (demonstração, não teste automatizado).
+- Arquivos novos: `src/lib/auth.ts`, `src/components/Login.tsx`. Alterados: `src/components/App.tsx`, `src/components/Descobrir.tsx`, `src/components/SimuladoFiel.tsx`, `src/lib/storage.ts`, `src/lib/estudo-storage.ts`, `package.json`, `.gitignore`, `eslint.config.mjs`, `README.md`, `ESTADO.md`. Apagados: `scripts/test-catalogo.mjs`, `scripts/test-edital-parser.mjs`, `scripts/test-perfil.mjs`, `scripts/test-prova-parser.mjs`, `scripts/test-simulado-fiel.mjs`, `scripts/test-srs.mjs`.
+
+### Como testar o login em 3 passos
+
+1. Abrir o app: cai na tela de login → **Criar conta** (nome, e-mail, senha ≥6) → entra no app com seu nome no cabeçalho; dados que já existiam neste aparelho aparecem (herança da primeira conta).
+2. Recarregar a página: continua logado. **Sair** → volta ao login, dados intactos ao entrar de novo.
+3. Criar uma segunda conta (outro e-mail): começa do zero, sem misturar com a primeira; alternar entre elas pelo Sair/Entrar.
+
+### Limitações honestas (login inicial)
+
+- Conta **local neste aparelho**: sem sincronização entre celular/PC, sem recuperação de senha (esqueceu = conta nova), e limpar os dados do navegador apaga contas e estudo. Login/sincronização de verdade vêm com o Supabase.
+- Hash local protege contra leitura casual do localStorage, não substitui autenticação de servidor.
+- Sem os testes automatizados (removidos a pedido), a verificação passa a ser build + lint + uso real.
+
+## Boas-vindas + Descobrir vivo via PCI (23/12/2026)
+
+Bruno pediu: ao entrar, apresentação objetiva do Facilita já com opção de PDF do edital ou pesquisar concursos; e concursos sempre atualizados de todo o Brasil, por região ou área de atuação/vaga.
+
+- **Fonte viva**: MCP oficial público da PCI Concursos (`POST https://mcp.pciconcursos.com.br/mcp`, JSON-RPC 2.0, sem auth, stateless). Tools usadas: `listar_concursos` (regiao/professores), `pesquisar_concursos` (termo/uf), `buscar_por_cargo` (cargo/uf). Devolve 30 por consulta + `meta.total_encontrado`/`data_atual`/`link_lista`.
+- **Rota** `src/app/api/concursos/route.ts`: GET `?regiao=&termo=&cargo=&uf=&professores=1` escolhe a tool (cargo > termo > listagem; UF sozinha lista a região da UF e filtra), timeout 15s, normaliza para `CatalogoConcurso` (id `pci-{id}`; vagas/salário parseados do texto `vagas_salario` sem inventar — sem valor, salário 0 = "ver edital"; banca ausente = "ver na fonte"; área inferida por palavras-chave de título/cargos, sem match = "outras"; `datas.aberto/em_breve` preservados), cache em memória ~6h + `Cache-Control: s-maxage=21600, stale-while-revalidate=86400`, erro → 502 com mensagem. Atribuição PCI + link na UI.
+- **Descobrir vivo** (`Descobrir.tsx`): busca na API por padrão (todas as regiões), filtros região (5 + nacional), UF (27 + nacional), área de atuação (client-side; educação pede `professores=1` à API quando não há busca), busca por palavra-chave/cargo (vai à API, debounce), situação (abertas/em breve/…), salário mínimo, ordenação, favoritos (inclusive favoritos do seed fora dos 30 atuais), detalhe com cargos/formação/prazo e **Ver na PCI** (`noticia.link`), **Estudar para este** igual. Mostra total encontrado ("399 — mostrando 30; refine…") e data da fonte, sem prometer "todos os concursos do Brasil". Carregando/erro → **fallback para o catálogo curado local** com aviso e "Tentar de novo". Adicionar/exportar/importar JSON continuam.
+- **Tipo** (`catalogo.ts`): campos opcionais `regiao/cargos/cargosTotal/formacao/inscricoesInicio/aberto/emBreve/fonteNome`, origem `"pci"`, status `"em-breve"`, `REGIOES`/`AREAS_ATUACAO`/`UFS`/`regiaoDaUf`, filtro por região, salário 0 = "ver edital".
+- **Boas-vindas** (`src/components/BoasVindas.tsx` + App): primeira entrada de cada conta (flag `facilita-concurso:boas-vindas:v1` namespaced por usuário) mostra o que é o Facilita em 3 linhas e dois cartões — **Já tenho o edital** → Jogar edital; **Quero descobrir concursos** → Descobrir, com atalhos de região/área que já abrem filtrado — mais "Explorar por conta própria". Escolher marca como visto; botão **Como funciona** no cabeçalho rever quando quiser.
+- Arquivos novos: `src/app/api/concursos/route.ts`, `src/components/BoasVindas.tsx`. Alterados: `src/components/Descobrir.tsx`, `src/components/App.tsx`, `src/lib/catalogo.ts`, `README.md`, `ESTADO.md`. Sem dependência nova.
+- Verificações: `npm run build` verde (rota `/api/concursos` dinâmica), `npm run lint` 0 erros (só o warning pré-existente), smoke `next start` HTTP 200 e **integração real provada**: `GET /api/concursos?regiao=sudeste` → 200, total 399, 30 itens normalizados (ex.: Coren-SP 76 vagas até R$ 10.692, área saúde); `?cargo=professor&uf=RJ` → 28; `?professores=1` → total 521, 30 itens.
+
+### Como testar em 3 passos
+
+1. Conta nova (ou apagar a flag) → boas-vindas → tocar numa região (ex.: Sudeste) → Descobrir já filtrado.
+2. Na aba **Descobrir**: trocar região/área/UF, buscar um cargo (ex.: "professor"), favoritar e abrir **Detalhes**/**Ver na PCI**.
+3. **Estudar para este** → confirmar → Jogar edital. Botão **Como funciona** no cabeçalho rever a apresentação.
+
+### Limitações honestas (boas-vindas + Descobrir vivo)
+
+- É a base da **PCI Concursos** (atualizada diariamente por eles), não "todos os concursos do Brasil" garantidos: 30 por consulta, sem banca na fonte, área inferida por palavras-chave pode errar — conferir o edital oficial sempre.
+- Cache de ~6h por consulta no servidor: concurso recém-publicado pode demorar a aparecer aqui.
+- Sem rede/fonte fora do ar, o Descobrir mostra o catálogo curado de 22/12/2026 (aviso na tela) — que envelhece.
+- Boas-vindas é por conta **neste aparelho** (flag no localStorage); outra conta/aparelho vê de novo.
+
+## Auditoria Impeccable mobile (23/12/2026)
+Ver IMPECCABLE-MOBILE.md: barra de navegação inferior no mobile, alvos ≥44px em pointer coarse, inputs 16px sem zoom, filtros do Descobrir em 2 colunas, grade do simulado 44px, contraste do coral corrigido, viewport/theme-color/manifest instalável. Build+lint verdes; sem teste visual emulado — veredito no realme C55 do Bruno.

@@ -40,6 +40,12 @@ import SimuladoFiel, { type SimuladoFielCompletion } from "@/components/Simulado
 import Descobrir from "@/components/Descobrir";
 import Revisar, { TopicSummaryEditor } from "@/components/Revisar";
 import PerfilAprendizagem from "@/components/PerfilAprendizagem";
+import Login from "@/components/Login";
+import BoasVindas, {
+  type BoasVindasDestino,
+  type DescobrirPreset,
+} from "@/components/BoasVindas";
+import { currentUser, logout, scopedKey, type AuthUser } from "@/lib/auth";
 import { buildPerfil, recomendacoes, type Recomendacao } from "@/lib/perfil";
 import {
   cardFromQuestion,
@@ -135,12 +141,17 @@ function StatCard({ label, value, detail, color }: { label: string; value: strin
   );
 }
 
-export default function App() {
+function AppShell({ user, onLogout }: { user: AuthUser; onLogout: () => void }) {
   const [concurso, setConcurso] = useState<Concurso>(seedConcurso);
   const [answers, setAnswers] = useState<StudyAnswer[]>([]);
   const [estudo, setEstudo] = useState<EstudoState>(emptyEstudo);
   const [simulados, setSimulados] = useState<SimuladoRecord[]>([]);
   const [tab, setTab] = useState<Tab>("dashboard");
+  // Boas-vindas: "verificando" até ler a flag da conta; primeira entrada
+  // de cada conta mostra a apresentação, depois só pelo "Como funciona".
+  const [boasVindas, setBoasVindas] = useState<"verificando" | "mostrar" | "oculta">("verificando");
+  const [descobrirPreset, setDescobrirPreset] = useState<DescobrirPreset | undefined>(undefined);
+  const [descobrirNonce, setDescobrirNonce] = useState(0);
   const [hydrated, setHydrated] = useState(false);
   const [todayKey, setTodayKey] = useState("");
   const [dailySelected, setDailySelected] = useState<number | null>(null);
@@ -198,7 +209,28 @@ export default function App() {
     setQYear(String(new Date().getFullYear()));
     setTodayKey(getLocalDateKey(new Date()));
     setHydrated(true);
+    try {
+      const vista = localStorage.getItem(scopedKey("facilita-concurso:boas-vindas:v1"));
+      setBoasVindas(vista ? "oculta" : "mostrar");
+    } catch {
+      setBoasVindas("oculta");
+    }
   }, []);
+
+  function escolherBoasVindas(destino: BoasVindasDestino, preset?: DescobrirPreset) {
+    try {
+      localStorage.setItem(scopedKey("facilita-concurso:boas-vindas:v1"), "vista");
+    } catch {
+      // sem localStorage: a apresentação pode reaparecer, sem quebrar o app
+    }
+    setBoasVindas("oculta");
+    if (destino === "importar") setTab("importar");
+    if (destino === "descobrir") {
+      setDescobrirPreset(preset);
+      setDescobrirNonce((n) => n + 1);
+      setTab("descobrir");
+    }
+  }
 
   useEffect(() => {
     if (!hydrated) return;
@@ -753,7 +785,7 @@ export default function App() {
     clearEstudo();
     setEstudo(emptyEstudo());
     try {
-      localStorage.removeItem("facilita-concurso:simulado-fiel:draft:v1");
+      localStorage.removeItem(scopedKey("facilita-concurso:simulado-fiel:draft:v1"));
     } catch {
       // sem localStorage: nada a limpar
     }
@@ -904,9 +936,21 @@ export default function App() {
     setDailyRevealed(true);
   }
 
+  if (boasVindas === "verificando") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#E6F4F1] text-[#14213D]">
+        <p className="text-sm font-medium text-slate-600">Carregando seu espaço de estudo…</p>
+      </div>
+    );
+  }
+
+  if (boasVindas === "mostrar") {
+    return <BoasVindas userName={user.name} onEscolher={escolherBoasVindas} />;
+  }
+
   return (
     <div className="min-h-screen bg-[#E6F4F1] text-[#14213D]">
-      <div className="mx-auto max-w-7xl px-4 py-5 sm:px-6 lg:px-8">
+      <div className="app-shell mx-auto max-w-7xl px-4 py-4 sm:px-6 sm:py-5 lg:px-8">
         <header className="mb-5 rounded-3xl border border-[#d7eae6] bg-white p-5 shadow-sm sm:p-6">
           <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex items-start gap-4">
@@ -916,7 +960,12 @@ export default function App() {
                 <h1 className="mt-1 text-2xl font-bold tracking-tight text-[#14213D] sm:text-3xl">
                   Facilita <span className="text-[#0E7C66]">Concursos</span>
                 </h1>
-                <p className="mt-2 max-w-2xl text-sm text-slate-600 sm:text-base">Estude pelo edital, pratique com provas anteriores e acompanhe seu progresso no seu ritmo.</p>
+                <p className="mt-2 hidden max-w-2xl text-sm text-slate-600 sm:block sm:text-base">Estude pelo edital, pratique com provas anteriores e acompanhe seu progresso no seu ritmo.</p>
+                <p className="mt-3 flex flex-wrap items-center gap-2 text-sm text-slate-600">
+                  <span>Olá, <span className="font-semibold text-[#14213D]">{user.name}</span></span>
+                  <button onClick={() => setBoasVindas("mostrar")} title="Rever a apresentação do Facilita" className="rounded-full border border-[#d7eae6] bg-white px-4 py-2 text-sm font-semibold text-[#0E7C66] transition hover:bg-[#f2faf8]">Como funciona</button>
+                  <button onClick={onLogout} className="rounded-full border border-[#d7eae6] bg-white px-4 py-2 text-sm font-semibold text-[#0E7C66] transition hover:bg-[#f2faf8]">Sair</button>
+                </p>
               </div>
             </div>
             <div className="rounded-2xl border border-[#d7eae6] bg-[#F7FCFB] p-4 lg:min-w-[320px]">
@@ -953,7 +1002,7 @@ export default function App() {
 
         {notice && <div className="mb-4 rounded-xl border border-[#bfe3d9] bg-[#ecf8f4] px-4 py-3 text-sm text-[#0f5f50]">{notice}</div>}
 
-        <nav className="mb-6 flex gap-2 overflow-x-auto pb-1">
+        <nav aria-label="Seções do Facilita" className="app-nav mb-6 flex gap-2 overflow-x-auto pb-1">
           {tabs.map((t) => (
             <button key={t.id} onClick={() => setTab(t.id)} className={`whitespace-nowrap rounded-full px-4 py-2.5 text-sm font-semibold transition ${tab === t.id ? "bg-[#0E7C66] text-white shadow-sm" : "border border-[#d7eae6] bg-white text-[#14213D] hover:bg-[#f2faf8]"}`}>
               <span className="sm:hidden">{t.short}</span>
@@ -993,7 +1042,7 @@ export default function App() {
                           type="checkbox"
                           checked={done}
                           onChange={() => toggleSessionItem(item)}
-                          className="mt-1 h-4 w-4 rounded border-slate-300 text-[#0E7C66] focus:ring-[#0E7C66]"
+                          className="mt-0.5 rounded border-slate-300 text-[#0E7C66] focus:ring-[#0E7C66]"
                           aria-label={`Marcar "${item.title}" como feito`}
                         />
                         <div className="min-w-0 flex-1">
@@ -1074,7 +1123,7 @@ export default function App() {
                           onClick={() => !dailyRevealed && setDailySelected(idx)}
                           className={`flex w-full items-start gap-3 rounded-2xl border px-4 py-3 text-left text-sm transition sm:text-base ${showCorrect ? "border-emerald-300 bg-emerald-50" : showWrong ? "border-[#f3c9c4] bg-[#FFF3F1]" : isSelected ? "border-[#0E7C66] bg-[#F2FAF8] ring-1 ring-[#0E7C66]" : "border-[#dcebea] bg-white hover:bg-[#f8fcfb]"}`}
                         >
-                          <span className={`mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold ${showCorrect ? "bg-emerald-600 text-white" : showWrong ? "bg-[#FF6B57] text-white" : isSelected ? "bg-[#0E7C66] text-white" : "bg-slate-100 text-slate-600"}`}>{String.fromCharCode(65 + idx)}</span>
+                          <span className={`mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold ${showCorrect ? "bg-emerald-600 text-white" : showWrong ? "bg-[#c93a26] text-white" : isSelected ? "bg-[#0E7C66] text-white" : "bg-slate-100 text-slate-600"}`}>{String.fromCharCode(65 + idx)}</span>
                           <span className="pt-0.5 text-slate-700">{opt}</span>
                         </button>
                       );
@@ -1172,7 +1221,7 @@ export default function App() {
                 <p className="text-sm text-slate-600">Nenhuma questão respondida ainda. Que tal começar por um bloco de 5 questões?</p>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="min-w-full text-left text-sm">
+                  <table className="min-w-[540px] text-left text-sm">
                     <thead className="text-xs uppercase tracking-wide text-slate-500">
                       <tr><th className="py-2 pr-4">Data</th><th className="py-2 pr-4">Matéria</th><th className="py-2 pr-4">Tópico</th><th className="py-2 pr-4">Resultado</th></tr>
                     </thead>
@@ -1197,7 +1246,7 @@ export default function App() {
         )}
 
         {tab === "descobrir" && (
-          <Descobrir currentName={concurso.name} onEstudar={estudarParaCatalogo} />
+          <Descobrir key={descobrirNonce} currentName={concurso.name} onEstudar={estudarParaCatalogo} preset={descobrirPreset} />
         )}
 
         {tab === "importar" && (
@@ -1240,7 +1289,7 @@ export default function App() {
                       {subject.topics.map((topic) => (
                         <div key={topic.id} className="rounded-xl border border-[#edf3f2] px-3 py-2.5 hover:bg-[#f8fcfb]">
                           <label className="flex cursor-pointer items-start gap-3">
-                            <input type="checkbox" checked={topic.studied} onChange={() => toggleTopic(subject.id, topic.id)} className="mt-1 h-4 w-4 rounded border-slate-300 text-[#0E7C66] focus:ring-[#0E7C66]" />
+                            <input type="checkbox" checked={topic.studied} onChange={() => toggleTopic(subject.id, topic.id)} className="mt-0.5 rounded border-slate-300 text-[#0E7C66] focus:ring-[#0E7C66]" />
                             <span className={`text-sm ${topic.studied ? "text-slate-500 line-through" : "text-slate-700"}`}>{topic.name}</span>
                           </label>
                           <div className="pl-7">
@@ -1313,7 +1362,7 @@ export default function App() {
                       const showWrong = revealed && isSelected && idx !== currentQuestion.answerIndex;
                       return (
                         <button key={idx} onClick={() => !revealed && setSelectedOption(idx)} className={`flex w-full items-start gap-3 rounded-2xl border px-4 py-3 text-left text-sm transition sm:text-base ${showCorrect ? "border-emerald-300 bg-emerald-50" : showWrong ? "border-[#f3c9c4] bg-[#FFF3F1]" : isSelected ? "border-[#0E7C66] bg-[#F2FAF8] ring-1 ring-[#0E7C66]" : "border-[#dcebea] bg-white hover:bg-[#f8fcfb]"}`}>
-                          <span className={`mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold ${showCorrect ? "bg-emerald-600 text-white" : showWrong ? "bg-[#FF6B57] text-white" : isSelected ? "bg-[#0E7C66] text-white" : "bg-slate-100 text-slate-600"}`}>{String.fromCharCode(65 + idx)}</span>
+                          <span className={`mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold ${showCorrect ? "bg-emerald-600 text-white" : showWrong ? "bg-[#c93a26] text-white" : isSelected ? "bg-[#0E7C66] text-white" : "bg-slate-100 text-slate-600"}`}>{String.fromCharCode(65 + idx)}</span>
                           <span className="pt-0.5 text-slate-700">{opt}</span>
                         </button>
                       );
@@ -1506,7 +1555,7 @@ export default function App() {
                         const showWrong = answered && isSelected && idx !== q.answerIndex;
                         return (
                           <button key={idx} onClick={() => !answered && setSimSelected(idx)} className={`flex w-full items-start gap-3 rounded-2xl border px-4 py-3 text-left text-sm transition sm:text-base ${showCorrect ? "border-emerald-300 bg-emerald-50" : showWrong ? "border-[#f3c9c4] bg-[#FFF3F1]" : isSelected ? "border-[#0E7C66] bg-[#F2FAF8] ring-1 ring-[#0E7C66]" : "border-[#dcebea] bg-white hover:bg-[#f8fcfb]"}`}>
-                            <span className={`mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold ${showCorrect ? "bg-emerald-600 text-white" : showWrong ? "bg-[#FF6B57] text-white" : isSelected ? "bg-[#0E7C66] text-white" : "bg-slate-100 text-slate-600"}`}>{String.fromCharCode(65 + idx)}</span>
+                            <span className={`mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold ${showCorrect ? "bg-emerald-600 text-white" : showWrong ? "bg-[#c93a26] text-white" : isSelected ? "bg-[#0E7C66] text-white" : "bg-slate-100 text-slate-600"}`}>{String.fromCharCode(65 + idx)}</span>
                             <span className="pt-0.5 text-slate-700">{opt}</span>
                           </button>
                         );
@@ -1702,5 +1751,44 @@ export default function App() {
         </footer>
       </div>
     </div>
+  );
+}
+
+/**
+ * Portão de login: sem sessão, só a tela de login (nada do app atrás).
+ * A sessão é lida após montar — localStorage não existe no prerender.
+ * `key={user.id}` remonta o app inteiro ao trocar de conta, sem resíduo
+ * do usuário anterior.
+ */
+export default function App() {
+  const [checked, setChecked] = useState(false);
+  const [user, setUser] = useState<AuthUser | null>(null);
+
+  useEffect(() => {
+    // Sessão local (sistema externo) lida após montar.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setUser(currentUser());
+    setChecked(true);
+  }, []);
+
+  if (!checked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#E6F4F1] text-[#14213D]">
+        <p className="text-sm font-medium text-slate-600">Carregando seu espaço de estudo…</p>
+      </div>
+    );
+  }
+
+  if (!user) return <Login onAuthenticated={setUser} />;
+
+  return (
+    <AppShell
+      key={user.id}
+      user={user}
+      onLogout={() => {
+        logout();
+        setUser(null);
+      }}
+    />
   );
 }

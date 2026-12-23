@@ -12,12 +12,6 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
-    ".tmp-parser-test/**",
-    ".tmp-prova-test/**",
-    ".tmp-simulado-test/**",
-    ".tmp-catalogo-test/**",
-    ".tmp-srs-test/**",
-    ".tmp-perfil-test/**",
   ]),
 ]);
 

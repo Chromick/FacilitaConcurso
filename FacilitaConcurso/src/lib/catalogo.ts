@@ -1,12 +1,13 @@
 /**
- * Catálogo de concursos para a aba "Descobrir" (Fase 2, fatia 1).
+ * Catálogo de concursos para a aba "Descobrir".
  *
- * Sem backend ainda: o seed abaixo é curadoria manual pesquisada em
- * 22/12/2026 na fonte indicada em cada item. Nada aqui é coleta
- * automática — por isso cada item carrega `atualizadoEm` e a UI avisa
- * para conferir sempre o edital oficial na banca. Concursos adicionados
- * pela pessoa na tela entram com `origem: "voce"` e vivem no
- * localStorage (exportáveis/importáveis em JSON).
+ * Fonte viva (23/12/2026): MCP oficial público da PCI Concursos, via
+ * rota server-side `/api/concursos` (origem "pci"). O seed abaixo é a
+ * curadoria manual de 22/12/2026 e virou **fallback** quando a fonte
+ * viva não responde. Cada item carrega `atualizadoEm` e a UI avisa para
+ * conferir sempre o edital oficial na banca. Concursos adicionados pela
+ * pessoa na tela entram com `origem: "voce"` e vivem no localStorage
+ * (exportáveis/importáveis em JSON).
  */
 
 export type CatalogoConcurso = {
@@ -19,9 +20,23 @@ export type CatalogoConcurso = {
   vagas: number | null;
   /** Ausente quando a fonte só diz "até R$ X". */
   salarioMin?: number;
+  /** 0 = salário não informado na fonte ("ver edital") — não inventar. */
   salarioMax: number;
   /** UF do concurso, ou "nacional". */
   uf: string;
+  /** Região (norte/nordeste/centro-oeste/sudeste/sul/nacional), quando a fonte informa. */
+  regiao?: string;
+  /** Cargos listados pela fonte viva (pode ser parcial — ver cargosTotal). */
+  cargos?: string[];
+  cargosTotal?: number;
+  /** Formação exigida segundo a fonte (ex.: "Superior"), quando informa. */
+  formacao?: string;
+  /** Início das inscrições, ISO, quando a fonte informa. */
+  inscricoesInicio?: string;
+  /** Situação calculada pela fonte viva (PCI): inscrições abertas agora. */
+  aberto?: boolean;
+  /** Situação calculada pela fonte viva (PCI): inscrições ainda vão abrir. */
+  emBreve?: boolean;
   /** Área(s), separadas por "/" quando há mais de uma (ex.: "jurídica/administrativa"). */
   area: string;
   /** Último dia de inscrição, ISO (YYYY-MM-DD). */
@@ -30,17 +45,64 @@ export type CatalogoConcurso = {
   provaData?: string;
   /** Onde conferir (pode ser "" em item adicionado manualmente sem link). */
   fonteUrl: string;
+  /** Nome da fonte para atribuição (ex.: "PCI Concursos"). */
+  fonteNome?: string;
   /** Data da curadoria/registro, ISO (YYYY-MM-DD). */
   atualizadoEm: string;
-  origem?: "curadoria" | "voce";
+  origem?: "curadoria" | "voce" | "pci";
 };
 
 export type StatusCatalogo =
   | "ultimo-dia"
   | "encerrando"
   | "aberto"
+  | "em-breve"
   | "encerrado-prova-futura"
   | "encerrado";
+
+export const REGIOES: { id: string; label: string }[] = [
+  { id: "norte", label: "Norte" },
+  { id: "nordeste", label: "Nordeste" },
+  { id: "centro-oeste", label: "Centro-Oeste" },
+  { id: "sudeste", label: "Sudeste" },
+  { id: "sul", label: "Sul" },
+  { id: "nacional", label: "Nacional" },
+];
+
+export const AREAS_ATUACAO = [
+  "policial",
+  "saúde",
+  "educação",
+  "jurídica",
+  "fiscal",
+  "tribunais",
+  "administrativa",
+  "conselhos",
+  "municipal",
+  "militar",
+  "bancária",
+  "tecnologia",
+  "outras",
+] as const;
+
+export const UFS = [
+  "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS",
+  "MG", "PA", "PB", "PR", "PE", "PI", "RJ", "RN", "RS", "RO", "RR", "SC",
+  "SP", "SE", "TO",
+] as const;
+
+const UF_REGIAO: Record<string, string> = {
+  AC: "norte", AP: "norte", AM: "norte", PA: "norte", RO: "norte", RR: "norte", TO: "norte",
+  AL: "nordeste", BA: "nordeste", CE: "nordeste", MA: "nordeste", PB: "nordeste",
+  PE: "nordeste", PI: "nordeste", RN: "nordeste", SE: "nordeste",
+  DF: "centro-oeste", GO: "centro-oeste", MT: "centro-oeste", MS: "centro-oeste",
+  ES: "sudeste", MG: "sudeste", RJ: "sudeste", SP: "sudeste",
+  PR: "sul", RS: "sul", SC: "sul",
+};
+
+export function regiaoDaUf(uf: string): string | undefined {
+  return UF_REGIAO[uf.toUpperCase()];
+}
 
 export const FONTE_CATALOGO_URL = "https://yattaconcursos.com/concursos-abertos";
 export const CATALOGO_ATUALIZADO_EM = "2026-12-22";
@@ -111,10 +173,16 @@ export function diasParaProva(item: CatalogoConcurso, hoje: Date | string): numb
 
 export function statusPorData(item: CatalogoConcurso, hoje: Date | string): StatusCatalogo {
   const dias = diasRestantes(item, hoje);
+  if (dias < 0) {
+    const prova = diasParaProva(item, hoje);
+    return prova !== null && prova >= 0 ? "encerrado-prova-futura" : "encerrado";
+  }
+  // Fonte viva sabe se a inscrição já abriu; sem isso, início futuro = em breve.
+  if (item.emBreve || (item.inscricoesInicio && diffDays(item.inscricoesInicio, hoje) > 0)) {
+    return "em-breve";
+  }
   if (dias === 0) return "ultimo-dia";
-  if (dias > 0) return dias <= 7 ? "encerrando" : "aberto";
-  const prova = diasParaProva(item, hoje);
-  return prova !== null && prova >= 0 ? "encerrado-prova-futura" : "encerrado";
+  return dias <= 7 ? "encerrando" : "aberto";
 }
 
 export function estaAberto(status: StatusCatalogo): boolean {
@@ -138,6 +206,7 @@ export type FiltrosCatalogo = {
   busca?: string;
   area?: string; // "todas" ou uma área (sem a barra)
   uf?: string; // "todas" ou UF/"nacional"
+  regiao?: string; // "todas" ou norte/nordeste/centro-oeste/sudeste/sul/nacional
   /** "todos" | "abertos" | um StatusCatalogo específico. */
   status?: string;
   /** Mantém quem tem teto salarial (salarioMax) a partir deste valor. */
@@ -192,6 +261,10 @@ export function filtrarCatalogo(
       if (!areas.includes(filtros.area)) return false;
     }
     if (filtros.uf && filtros.uf !== "todas" && item.uf !== filtros.uf) return false;
+    if (filtros.regiao && filtros.regiao !== "todas") {
+      const regiaoItem = item.regiao ?? (item.uf === "nacional" ? "nacional" : regiaoDaUf(item.uf));
+      if (regiaoItem !== filtros.regiao) return false;
+    }
     if (filtros.status && filtros.status !== "todos") {
       const status = statusPorData(item, hoje);
       if (filtros.status === "abertos" ? !estaAberto(status) : status !== filtros.status) {
@@ -255,6 +328,7 @@ export function ordenarCatalogo(
 const brl = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 
 export function formatarSalario(item: CatalogoConcurso): string {
+  if (!item.salarioMax) return "salário: ver edital";
   if (item.salarioMin === undefined) return `até ${brl.format(item.salarioMax)}`;
   if (item.salarioMin === item.salarioMax) return brl.format(item.salarioMax);
   return `${brl.format(item.salarioMin)} – ${brl.format(item.salarioMax)}`;
@@ -309,8 +383,18 @@ export function validarItemCatalogo(raw: unknown): CatalogoConcurso | null {
     inscricoesAte: r.inscricoesAte,
     provaData: isIsoDate(r.provaData) ? r.provaData : undefined,
     fonteUrl: typeof r.fonteUrl === "string" ? r.fonteUrl.trim() : "",
+    fonteNome: typeof r.fonteNome === "string" && r.fonteNome.trim() ? r.fonteNome.trim() : undefined,
+    regiao: typeof r.regiao === "string" && r.regiao.trim() ? r.regiao.trim() : undefined,
+    cargos: Array.isArray(r.cargos)
+      ? r.cargos.filter((c): c is string => typeof c === "string" && Boolean(c.trim())).slice(0, 50)
+      : undefined,
+    cargosTotal: typeof r.cargosTotal === "number" && r.cargosTotal >= 0 ? Math.round(r.cargosTotal) : undefined,
+    formacao: typeof r.formacao === "string" && r.formacao.trim() ? r.formacao.trim() : undefined,
+    inscricoesInicio: isIsoDate(r.inscricoesInicio) ? r.inscricoesInicio : undefined,
+    aberto: typeof r.aberto === "boolean" ? r.aberto : undefined,
+    emBreve: typeof r.emBreve === "boolean" ? r.emBreve : undefined,
     atualizadoEm: isIsoDate(r.atualizadoEm) ? r.atualizadoEm : CATALOGO_ATUALIZADO_EM,
-    origem: r.origem === "curadoria" ? "curadoria" : "voce",
+    origem: r.origem === "curadoria" || r.origem === "pci" ? r.origem : "voce",
   };
 }
 

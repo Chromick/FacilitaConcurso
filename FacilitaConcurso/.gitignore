@@ -1,9 +1,3 @@
 node_modules/
 .next/
-.tmp-parser-test/
-.tmp-prova-test/
 next-env.d.ts
-.tmp-simulado-test/
-.tmp-catalogo-test/
-.tmp-srs-test/
-.tmp-perfil-test/
